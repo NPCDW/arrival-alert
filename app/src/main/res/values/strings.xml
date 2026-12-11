@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">arrival-alert</string>
+    <string name="station_count_editor">%1$d 站 · 调整</string>
+    <string name="station_count_a11y">调整站点数量，当前 %1$d 站</string>
+    <string name="ride_station_target">提醒站 · %1$s</string>
+    <string name="ride_station_current">最近估算站 · %1$s</string>
+    <string name="ride_station_next">下一站 · %1$s</string>
+    <string name="notifications_without_sensor">此设备没有加速度计，可管理线路，但不能开始监测。\n%1$s</string>
+    <string name="trip_stops_summary">从「%1$s」到「%2$s」，共 %3$d 站。</string>
+</resources>
