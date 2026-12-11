@@ -22,13 +22,22 @@
 
 ## 构建与验证
 
-需要 JDK 17、Android SDK Platform 35 和 Build Tools 35.0.0。在 Android Studio 打开仓库根目录，或配置 `JAVA_HOME` 与 `ANDROID_HOME` 后运行：
+项目使用仓库自带的 Gradle Wrapper 9.6.0、Android Gradle Plugin 9.1.1、Android SDK Platform 37.0 和 Build Tools 36.0.0。当前 CNB 镜像（Debian 13，x86_64）已预装所需 SDK，使用 OpenJDK 21 运行 Gradle，Java 源码和字节码级别为 17。编译 SDK 为 37.0；`minSdk` 仍为 26，`targetSdk` 仍为 35。
+
+可以在 Android Studio 打开仓库根目录，或从根目录运行以下命令（其他环境请替换 JDK 和 SDK 路径）：
 
 ```sh
-./gradlew testDebugUnitTest lintDebug assembleDebug
+export JAVA_HOME=/opt/java
+export ANDROID_HOME=/opt/android-sdk
+# 仅在缺少项目所需的组件时执行；当前 CNB 镜像可跳过。
+"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" \
+  'platforms;android-37.0' 'build-tools;36.0.0'
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
 调试 APK：`app/build/outputs/apk/debug/app-debug.apk`。可用 `adb install -r app/build/outputs/apk/debug/app-debug.apk` 安装到连接的测试设备。
+
+**CNB 下载**：在 CNB 工作区由代理执行构建时，代理按 [AGENTS.md](AGENTS.md) 交付 APK。构建成功且测试通过后，如果设置了 `CNB_VSCODE_PROXY_URI`，代理会复用或启动临时下载服务，并输出下载地址；未设置时只给出本地路径。链接仅在工作区和服务运行期间有效，单独运行 Gradle 不会启动服务。
 
 `app/src/test/java/` 中的 JVM 测试覆盖合成加速度轨迹、正反向行程及提醒去重。真机验收时，可以只关「行程监测」并锁屏，检查目标站减速和停稳是否各振一次、到站卡片是否出现；再分别选择蓝牙音箱、耳机和手机扬声器，验证前两者能播报、手机扬声器不播报；播报中断开外设，确认不会转到手机外放。手动校准到目标可单独验证停稳提醒，不能代替真实减速测试。
 

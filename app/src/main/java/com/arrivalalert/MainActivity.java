@@ -557,7 +557,13 @@ public final class MainActivity extends Activity {
             window.setNavigationBarColor(Color.TRANSPARENT);
         }
         window.setNavigationBarContrastEnforced(false);
-        WindowInsetsController controller = window.getInsetsController();
+    }
+
+    @Override
+    public void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (Build.VERSION.SDK_INT < 30) return;
+        WindowInsetsController controller = getWindow().getInsetsController();
         if (controller != null) {
             int lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                     | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
