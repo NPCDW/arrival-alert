@@ -20,6 +20,7 @@ final class RideStopsView {
     private final Button calibrate;
     private final Button confirmCruising;
     private final TextView[] markers;
+    private final RouteMapView mapView;
     private int lastStation = -1;
     private int lastNext = -1;
 
@@ -49,6 +50,7 @@ final class RideStopsView {
         calibrate = Ui.button(activity, "校准当前站", true, onCalibrate);
         addAction(summary, calibrate);
         content.addView(summary, Ui.MATCH, Ui.WRAP);
+        mapView = RouteDiagramCard.add(activity, content, plan.map(), plan.route());
 
         Ui.space(content, 12);
         LinearLayout stops = Ui.card(activity);
@@ -90,7 +92,8 @@ final class RideStopsView {
         calibrate.setVisibility(running ? View.VISIBLE : View.GONE);
 
         int station = sample == null ? plan.origin() : sample.stationIndex();
-        if (!state.isActive() || !plan.containsStation(station)) station = -1;
+        if ((!state.isActive() && state.mode != RideMonitor.Mode.ARRIVED) || !plan.containsStation(station)) station = -1;
+        if (mapView != null) mapView.setRide(plan, station);
         int next = station >= 0 && station != plan.target() ? station + plan.direction().step() : -1;
         updateStations(station, next);
     }

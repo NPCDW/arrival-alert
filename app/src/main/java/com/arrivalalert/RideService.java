@@ -37,6 +37,7 @@ public final class RideService extends Service implements SensorEventListener {
     private static final String TARGET = "target";
     private static final String DIRECTION = "direction";
     private static final String STATION = "station";
+    private static final String PLAN = "plan_snapshot";
     private static final long FOUR_HOURS_MS = 4 * 60 * 60 * 1000L;
     private static final long ARRIVAL_PULSE_MS = 420;
 
@@ -62,7 +63,8 @@ public final class RideService extends Service implements SensorEventListener {
                 .putExtra(LINE, plan.line().id())
                 .putExtra(ORIGIN, plan.origin())
                 .putExtra(TARGET, plan.target())
-                .putExtra(DIRECTION, plan.direction().name());
+                .putExtra(DIRECTION, plan.direction().name())
+                .putExtra(PLAN, RouteCodec.encodePlan(plan));
         RideMonitor.publish(new RideMonitor.State(plan, strategy, RideMonitor.Mode.STARTING, null, null));
         try {
             if (context.startForegroundService(intent) != null) return;
@@ -136,14 +138,24 @@ public final class RideService extends Service implements SensorEventListener {
             // Android requires a foreground notification even when permission hides it from the drawer.
             startForeground(RideNotifications.MONITOR_ID, RideNotifications.monitoring(this, plan, null));
             strategy = ReminderStrategy.fromId(intent.getStringExtra(STRATEGY));
-            MetroLine line = new LineStore(this).find(intent.getStringExtra(LINE));
-            String direction = intent.getStringExtra(DIRECTION);
-            if (strategy == null || line == null || direction == null) {
+            if (strategy == null) {
                 finish(RideMonitor.Mode.FAILED, null, "请重新选择线路与行程。");
                 return;
             }
-            plan = new RidePlan(line, intent.getIntExtra(ORIGIN, -1), Direction.valueOf(direction),
-                    intent.getIntExtra(TARGET, -1));
+            String snapshot = intent.getStringExtra(PLAN);
+            if (snapshot != null) {
+                plan = RouteCodec.decodePlan(snapshot);
+            } else {
+                MetroLine savedLine = new LineStore(this).find(intent.getStringExtra(LINE));
+                String direction = intent.getStringExtra(DIRECTION);
+                if (savedLine == null || direction == null) {
+                    finish(RideMonitor.Mode.FAILED, null, "请重新选择线路与行程。");
+                    return;
+                }
+                plan = RouteCodec.decodePlan(RouteCodec.encodePlan(new RidePlan(savedLine,
+                        intent.getIntExtra(ORIGIN, -1), Direction.valueOf(direction), intent.getIntExtra(TARGET, -1))));
+            }
+            MetroLine line = plan.line();
             sensors = getSystemService(SensorManager.class);
             Sensor accelerometer = ReminderAccess.sensor(sensors, strategy);
             if (accelerometer == null) {

@@ -1,0 +1,17 @@
+{
+  "notes": "选路保留来源 su=1 的站点及连接身份；站点、站名和区间高亮位置使用参考图坐标。两份大红门身份保留并对应参考图同一个物理站点，点选时区分相邻站序。无向最少连接段选路用于辅助提醒，实际运营及换乘开放情况以现场为准。",
+  "sourceRenderer": "https://m.amap.com/subway/subwayapi.js",
+  "artworkId": "beijing-reference-20261212",
+  "reference": "用户提供的北京轨道交通线网图；站点坐标和区间路径按参考图校准",
+  "layoutSha256": "432df386de076dce9d2df679ad78f2b6abcd5155406ca03de76bf685169a1dcc",
+  "sourceSha256": "c632b7865e561e41ba85dd3ffa959a9352c4cd7e5d9f011804199bcfdcc6766c",
+  "sourcePage": "https://www.amap.com/ssr/subway/beijing-1100#city=1100",
+  "capturedOn": "2026-12-12",
+  "stationCount": 411,
+  "linkCount": 499,
+  "attribution": "底图：用户提供的北京轨道交通线网图；连接数据：高德地图",
+  "referenceSha256": "63739dda550bc0e48c0ca3c0f08355459a896e0de143655f9bf4be0dc39d9879",
+  "sourceData": "https://webapi.amap.com/subway/data/1100_drw_beijing.json",
+  "sourceTheme": "user-reference",
+  "lineCount": 27
+}

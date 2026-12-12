@@ -8,4 +8,12 @@
     <string name="ride_station_next">下一站 · %1$s</string>
     <string name="notifications_without_sensor">此设备没有加速度计，可管理线路，但不能开始监测。\n%1$s</string>
     <string name="trip_stops_summary">从「%1$s」到「%2$s」，共 %3$d 站。</string>
+    <string name="map_selected_place">选择地点：%1$s</string>
+    <string name="map_place_position">示意位置：横向 %1$s · 纵向 %2$s</string>
+    <string name="map_create_mode">创建方式：%1$s</string>
+    <string name="map_move_step">移动步长：%1$d · 点此调整</string>
+    <string name="map_graph_summary">%1$d / 500 个地点 · %2$d / 2000 条双向连接</string>
+    <string name="quick_start_time_start">开始时间  %1$s</string>
+    <string name="quick_start_time_end">结束时间  %1$s</string>
+    <string name="quick_start_time_range">每天 %1$s，包含开始时间，不包含结束时间。</string>
 </resources>

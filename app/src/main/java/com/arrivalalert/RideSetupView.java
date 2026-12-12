@@ -13,6 +13,8 @@ import android.widget.TextView;
 import com.arrivalalert.core.MetroLine;
 import com.arrivalalert.core.RidePlan;
 import com.arrivalalert.core.RidePlan.Direction;
+import com.arrivalalert.core.RouteMap;
+import com.arrivalalert.core.RoutePath;
 
 final class RideSetupView {
     static final class Draft {
@@ -34,6 +36,9 @@ final class RideSetupView {
 
     private final Activity activity;
     private final MetroLine line;
+    private final RouteMap map;
+    private final RoutePath route;
+    private final RouteMapView mapView;
     private final Draft draft;
     private final Actions actions;
     private final Button originButton;
@@ -46,18 +51,21 @@ final class RideSetupView {
     private RidePlan plan;
     private boolean sensorAvailable = true;
 
-    RideSetupView(Activity activity, LinearLayout content, MetroLine line, Draft draft, Actions actions) {
+    RideSetupView(Activity activity, LinearLayout content, RouteMap map, RoutePath path, Draft draft, Actions actions) {
         this.activity = activity;
-        this.line = line;
+        this.map = map;
+        this.route = path;
+        this.line = path.toLine(map);
         this.draft = draft;
         this.actions = actions;
         draft.origin = Math.max(0, Math.min(draft.origin, line.stationCount() - 1));
 
         LinearLayout route = Ui.card(activity);
-        TextView lineBadge = Ui.badge(activity, "地铁线路 · " + line.stationCount() + " 站", Ui.ACCENT, Ui.MINT);
+        TextView lineBadge = Ui.badge(activity, "已选线路 · " + line.stationCount() + " 个地点", Ui.ACCENT, Ui.MINT);
         route.addView(lineBadge, Ui.WRAP, Ui.WRAP);
         Ui.space(route, 6);
         route.addView(Ui.text(activity, line.name(), 24, Ui.INK, true));
+        route.addView(Ui.text(activity, "来源线路图 · " + map.name(), 14, Ui.MUTED, false));
         Ui.space(route, 14);
         originButton = addChoice(route, "起始站", this::chooseOrigin);
         Ui.space(route, 12);
@@ -83,6 +91,7 @@ final class RideSetupView {
         Ui.space(overview, 10);
         overview.addView(Ui.button(activity, "编辑线路", false, actions::editLine), Ui.MATCH, Ui.WRAP);
         content.addView(overview, Ui.MATCH, Ui.WRAP);
+        mapView = RouteDiagramCard.add(activity, content, map, path);
 
         Ui.space(content, 16);
         startButton = Ui.button(activity, "开始离线监测", true, () -> {
@@ -160,6 +169,8 @@ final class RideSetupView {
         dialogContent.setPadding(padding, Ui.dp(activity, 12), padding, 0);
         EditText field = Ui.field(activity, "", "输入站名", InputType.TYPE_CLASS_TEXT, MetroLine.MAX_NAME_LENGTH);
         dialogContent.addView(field, Ui.MATCH, Ui.WRAP);
+        Ui.space(dialogContent, 8);
+        dialogContent.addView(Ui.text(activity, "名称会同步更新到来源线路图，以及使用此地点的其他线路。", 13, Ui.MUTED, false));
         AlertDialog dialog = new AlertDialog.Builder(activity)
                 .setTitle("填写" + line.stationLabel(index) + "的站名")
                 .setView(dialogContent)
@@ -198,7 +209,9 @@ final class RideSetupView {
         note.setVisibility(count == 0 || unnamed ? View.VISIBLE : View.GONE);
         nameButton.setVisibility(unnamed ? View.VISIBLE : View.GONE);
 
-        plan = valid ? new RidePlan(line, draft.origin, draft.direction, draft.target) : null;
+        plan = valid ? new RidePlan(map, route, draft.origin, draft.direction, draft.target) : null;
+        if (plan != null) mapView.setRide(plan, -1);
+        else mapView.setRoute(route);
         if (plan == null) {
             preview.setText("选好提醒站后查看还要经过多少站。");
         } else {

@@ -24,6 +24,7 @@ final class RideProgressView {
     private final Button confirmCruising;
     private final LinearLayout controls;
     private final Button done;
+    private final RouteMapView mapView;
 
     RideProgressView(Activity activity, LinearLayout content, RideMonitor.State state,
                      Runnable onCalibrate, Runnable onStop, Runnable onBackground, Runnable onDone,
@@ -63,6 +64,7 @@ final class RideProgressView {
         Ui.space(track, 4);
         track.addView(nextStation);
         content.addView(track, Ui.MATCH, Ui.WRAP);
+        mapView = RouteDiagramCard.add(activity, content, plan.map(), plan.route());
 
         advice = Ui.text(activity, "", 15, Ui.MUTED, false);
         int inset = Ui.dp(activity, 14);
@@ -76,7 +78,7 @@ final class RideProgressView {
         content.addView(confirmCruising, cruiseLayout);
 
         Ui.space(content, 12);
-        content.addView(Ui.button(activity, "查看行程站序", false, onStops), Ui.MATCH, Ui.WRAP);
+        content.addView(Ui.button(activity, "查看线路图与行程站序", false, onStops), Ui.MATCH, Ui.WRAP);
 
         controls = Ui.column(activity);
         Ui.space(controls, 12);
@@ -97,6 +99,7 @@ final class RideProgressView {
         RidePlan plan = state.plan;
         MetroLine line = plan.line();
         int station = state.sample == null ? plan.origin() : state.sample.stationIndex();
+        if (mapView != null) mapView.setRide(plan, state.isActive() || state.mode == RideMonitor.Mode.ARRIVED ? station : -1);
         int remaining = plan.remainingStops(station);
         boolean running = state.mode == RideMonitor.Mode.RUNNING;
         boolean uncertain = running && state.sample.phase() == Phase.NEEDS_CALIBRATION;
@@ -145,7 +148,6 @@ final class RideProgressView {
         confirmCruising.setVisibility(state.canConfirmCruising() ? View.VISIBLE : View.GONE);
         calibrate.setText(uncertain ? "现在校准站点" : "校准当前站");
         controls.setVisibility(running ? View.VISIBLE : View.GONE);
-        done.setText(state.mode == RideMonitor.Mode.FAILED ? "返回行程设置" : "返回线路");
         done.setVisibility(state.isActive() ? View.GONE : View.VISIBLE);
     }
 }

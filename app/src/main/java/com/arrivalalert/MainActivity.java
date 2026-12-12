@@ -23,25 +23,41 @@ import android.widget.Toast;
 import android.window.OnBackInvokedDispatcher;
 
 import com.arrivalalert.core.MetroLine;
+import com.arrivalalert.core.QuickStartGate;
 import com.arrivalalert.core.RidePlan;
 import com.arrivalalert.core.RidePlan.Direction;
+import com.arrivalalert.core.RouteMap;
+import com.arrivalalert.core.RoutePath;
 
+import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.List;
 
 public final class MainActivity extends Activity {
     private static final int NOTIFICATION_REQUEST = 101;
     private static final String NOTIFICATION_ASKED = "notification_asked";
 
-    private enum Screen { HOME, ROUTES, EDITOR, SETUP, RIDE, STOPS }
+    private enum Screen { HOME, ROUTES, MAPS, EDITOR, MAP_EDITOR, SETUP, QUICK_START, RIDE, STOPS }
 
     private final RideMonitor.Listener rideListener = this::onRideChanged;
+    private QuickStartGate quickStartGate = new QuickStartGate();
     private Screen screen = Screen.HOME;
+    private Screen quickStartReturn = Screen.HOME;
+    private String quickStartRouteId;
+    private QuickStartStore quickStarts;
+    private QuickStartSettingsView quickStartSettings;
+    private AlertDialog quickStartDialog;
+    private String quickStartPromptRouteId;
+    private String pendingQuickRouteId;
+    private boolean restoreQuickStartDialog;
     private LineStore lines;
     private ReminderStrategy strategy;
     private RideSetupView.Draft setupDraft;
     private String editingLineId;
+    private String editingMapId;
     private boolean editorFromSetup;
-    private LineEditor editor;
+    private RouteEditor editor;
+    private RouteMapEditor mapEditor;
     private RideSetupView setup;
     private RideProgressView ride;
     private RideStopsView stops;
@@ -52,6 +68,9 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         lines = new LineStore(this);
+        quickStarts = new QuickStartStore(this);
+        Object retained = getLastNonConfigurationInstance();
+        if (retained instanceof QuickStartGate) quickStartGate = (QuickStartGate) retained;
         configureBars();
         if (Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -63,12 +82,17 @@ public final class MainActivity extends Activity {
         if (current != null && (current.isActive() || saved == null || screen == Screen.RIDE || screen == Screen.STOPS)) {
             if (screen == Screen.STOPS) showStops(current);
             else showRide(current);
+        } else if (screen == Screen.QUICK_START) {
+            showQuickStartSettings(saved == null ? null : saved.getBundle("quick_start_draft"));
         } else if (strategy == null) {
             showHome();
         } else {
             switch (screen) {
-                case EDITOR -> showEditor(lines.find(editingLineId), editorFromSetup, editorDraft);
+                case EDITOR -> showEditor(lines.findRoute(editingLineId), editorFromSetup, editorDraft);
+                case MAP_EDITOR -> showMapEditor(lines.findMap(editingMapId), saved.getBundle("map_editor_draft"));
+                case MAPS -> showMaps();
                 case SETUP -> showSetup();
+                case QUICK_START -> showQuickStartSettings(saved.getBundle("quick_start_draft"));
                 case ROUTES, RIDE, STOPS -> showRoutes();
                 case HOME -> showHome();
             }
@@ -86,12 +110,33 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         updateAccess();
+        boolean check = quickStartGate.consumeCheck();
+        if (restoreQuickStartDialog) {
+            restoreQuickStartDialog = false;
+            showQuickStartPrompt();
+        } else if (check && pendingQuickRouteId == null) {
+            showQuickStartPrompt();
+        }
+    }
+
+    @Override
+    public Object onRetainNonConfigurationInstance() {
+        return quickStartGate;
     }
 
     @Override
     protected void onStop() {
         RideMonitor.removeListener(rideListener);
+        quickStartGate.stopped(isChangingConfigurations());
+        if (!isChangingConfigurations()) dismissQuickStartPrompt();
         super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        dismissQuickStartPrompt();
+        if (quickStartSettings != null) quickStartSettings.close();
+        super.onDestroy();
     }
 
     @Override
@@ -105,6 +150,8 @@ public final class MainActivity extends Activity {
         String action = intent.getAction();
         boolean stopsTap = RideNotifications.ACTION_SHOW_STOPS.equals(action);
         if (!stopsTap && !RideNotifications.ACTION_SHOW_RIDE.equals(action)) return false;
+        quickStartGate.skipOpening();
+        dismissQuickStartPrompt();
         RideMonitor.State current = RideMonitor.current();
         if (current == null) return false;
         if (stopsTap && current.isActive()) {
@@ -122,6 +169,12 @@ public final class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putString("screen", screen.name());
+        out.putString("quick_start_return", quickStartReturn.name());
+        out.putString("quick_start_route", quickStartRouteId);
+        out.putBoolean("quick_start_dialog", quickStartDialog != null);
+        out.putString("quick_start_prompt_route", quickStartPromptRouteId);
+        out.putString("pending_quick_route", pendingQuickRouteId);
+        if (quickStartSettings != null) out.putBundle("quick_start_draft", quickStartSettings.saveDraft());
         if (strategy != null) out.putString("strategy", strategy.id);
         if (setupDraft != null) {
             out.putString("setup_line", setupDraft.lineId);
@@ -134,12 +187,22 @@ public final class MainActivity extends Activity {
             out.putBoolean("editor_from_setup", editorFromSetup);
             out.putBundle("editor_draft", editor.saveDraft());
         }
+        if (mapEditor != null) {
+            out.putString("editing_map", editingMapId);
+            out.putBundle("map_editor_draft", mapEditor.saveDraft());
+        }
     }
 
     private Bundle restore(Bundle saved) {
         if (saved == null) return null;
         String savedScreen = saved.getString("screen", Screen.HOME.name());
         screen = "TIMETABLE".equals(savedScreen) ? Screen.STOPS : Screen.valueOf(savedScreen);
+        quickStartReturn = "ROUTES".equals(saved.getString("quick_start_return")) ? Screen.ROUTES : Screen.HOME;
+        quickStartRouteId = saved.getString("quick_start_route");
+        restoreQuickStartDialog = saved.getBoolean("quick_start_dialog");
+        quickStartPromptRouteId = saved.getString("quick_start_prompt_route");
+        pendingQuickRouteId = saved.getString("pending_quick_route");
+        if (pendingQuickRouteId != null) quickStartGate.openingSystemScreen();
         strategy = ReminderStrategy.fromId(saved.getString("strategy"));
         String lineId = saved.getString("setup_line");
         if (lineId != null) {
@@ -149,6 +212,7 @@ public final class MainActivity extends Activity {
             setupDraft.direction = Direction.valueOf(saved.getString("direction", Direction.FORWARD.name()));
         }
         editingLineId = saved.getString("editing_line");
+        editingMapId = saved.getString("editing_map");
         editorFromSetup = saved.getBoolean("editor_from_setup");
         return saved.getBundle("editor_draft");
     }
@@ -181,7 +245,10 @@ public final class MainActivity extends Activity {
             content.addView(card, Ui.MATCH, Ui.WRAP);
             Ui.space(content, 10);
         }
-        content.addView(Ui.text(this, "线路仅保存在此手机。", 14, Ui.MUTED, false));
+        content.addView(Ui.text(this, "线路图和线路仅保存在此手机。", 14, Ui.MUTED, false));
+        Ui.space(content, 18);
+        addAccess(content);
+        updateAccess();
     }
 
     private void selectStrategy(ReminderStrategy selected) {
@@ -194,62 +261,282 @@ public final class MainActivity extends Activity {
     }
 
     private void showRoutes() {
-        LinearLayout content = page(Screen.ROUTES, "我的地铁线路", "返回");
-        addAccess(content);
-        updateAccess();
-        List<MetroLine> savedLines = lines.list();
-        if (savedLines.isEmpty()) {
+        LinearLayout content = page(Screen.ROUTES, "我的线路", "返回");
+        addLibraryTabs(content, false);
+        if (showStorageProblem(content)) return;
+        List<RoutePath> savedRoutes = lines.routes();
+        if (savedRoutes.isEmpty()) {
             LinearLayout empty = Ui.card(this);
             empty.addView(Ui.text(this, "还没有线路", 22, Ui.INK, true));
             Ui.space(empty, 5);
-            empty.addView(Ui.text(this, "先按实际顺序添加站点。除需要提醒的站点外，其余站名都可以留空。",
+            empty.addView(Ui.text(this, "选择一张线路图，设置起终点摘取线路。同一张图可以保存多条日常线路。",
                     15, Ui.MUTED, false));
             Ui.space(empty, 14);
-            empty.addView(Ui.button(this, "新建线路", true, () -> showEditor(null, false, null)), Ui.MATCH, Ui.WRAP);
+            empty.addView(Ui.button(this, lines.maps().isEmpty() ? "新建线路图" : "从线路图摘取线路", true,
+                    () -> showEditor(null, false, null)), Ui.MATCH, Ui.WRAP);
             content.addView(empty, Ui.MATCH, Ui.WRAP);
             return;
         }
         LinearLayout header = Ui.row(this);
-        header.addView(Ui.text(this, "本地线路 · " + savedLines.size() + " 条", 16, Ui.INK, true),
+        header.addView(Ui.text(this, "已保存 · " + savedRoutes.size() + " 条线路", 16, Ui.INK, true),
                 new LinearLayout.LayoutParams(0, Ui.WRAP, 1));
         header.addView(Ui.button(this, "＋ 新建线路", false, () -> showEditor(null, false, null)), Ui.WRAP, Ui.WRAP);
         content.addView(header, Ui.MATCH, Ui.WRAP);
-        for (MetroLine line : savedLines) {
+        for (RoutePath route : savedRoutes) {
+            RouteMap map = lines.findMap(route.mapId());
+            MetroLine line = route.toLine(map);
             Ui.space(content, 10);
             LinearLayout card = Ui.card(this);
-            card.addView(Ui.badge(this, line.stationCount() + " 站", Ui.ACCENT, Ui.MINT), Ui.WRAP, Ui.WRAP);
+            card.addView(Ui.badge(this, line.stationCount() + " 个地点", Ui.ACCENT, Ui.MINT), Ui.WRAP, Ui.WRAP);
             Ui.space(card, 4);
-            card.addView(Ui.text(this, line.name(), 21, Ui.INK, true));
-            card.addView(Ui.text(this, line.stationLabel(0) + "  ↔  " + line.stationLabel(line.stationCount() - 1),
-                    15, Ui.MUTED, false));
+            card.addView(Ui.text(this, route.name(), 21, Ui.INK, true));
             Ui.space(card, 10);
-            card.addView(Ui.button(this, "查看线路图", false, () -> LineDiagram.show(this, line)), Ui.MATCH, Ui.WRAP);
+            RouteMapView preview = new RouteMapView(this, map);
+            preview.setRoute(route);
+            card.addView(preview, Ui.MATCH, Ui.dp(this, 320));
             Ui.space(card, 8);
-            Ui.pairedButtons(card, Ui.button(this, "编辑线路", false, () -> showEditor(line, false, null)),
-                    Ui.button(this, "选用线路", true, () -> selectLine(line)));
+            Ui.pairedButtons(card, Ui.button(this, "编辑线路", false, () -> showEditor(route, false, null)),
+                    Ui.button(this, "监测这条线路", true, () -> monitorRoute(route)));
+            Ui.space(card, 8);
+            card.addView(Ui.button(this, "快捷开始时段", false, () -> openQuickStartSettings(route.id())),
+                    Ui.MATCH, Ui.WRAP);
             content.addView(card, Ui.MATCH, Ui.WRAP);
         }
     }
 
-    private void showEditor(MetroLine line, boolean fromSetup, Bundle draft) {
-        editingLineId = line == null ? null : line.id();
-        editorFromSetup = fromSetup;
-        LinearLayout content = page(Screen.EDITOR, line == null ? "新建线路" : "编辑线路", "返回");
-        editor = new LineEditor(this, content, line, draft, new LineEditor.Actions() {
+    private void openQuickStartSettings(String routeId) {
+        quickStartReturn = screen == Screen.HOME ? Screen.HOME : Screen.ROUTES;
+        quickStartRouteId = routeId;
+        showQuickStartSettings(null);
+    }
+
+    private void showQuickStartSettings(Bundle draft) {
+        LinearLayout content = page(Screen.QUICK_START, "快捷开始时段", "返回");
+        quickStartSettings = new QuickStartSettingsView(this, content, quickStarts, lines, quickStartRouteId, draft);
+    }
+
+    private void showQuickStartPrompt() {
+        if (isFinishing() || isDestroyed() || quickStartDialog != null
+                || (screen != Screen.HOME && screen != Screen.ROUTES && screen != Screen.MAPS)
+                || quickStarts.problem() != null || lines.problem() != null) return;
+        RideMonitor.State current = RideMonitor.current();
+        if (current != null && current.isActive()) return;
+        Calendar now = Calendar.getInstance();
+        List<String> matchingRouteIds = quickStarts.matchingRouteIds(
+                now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE));
+        List<RoutePath> available = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        for (String routeId : matchingRouteIds) {
+            RoutePath route = lines.findRoute(routeId);
+            if (route == null) continue;
+            RouteMap map = lines.findMap(route.mapId());
+            if (map == null) continue;
+            try {
+                MetroLine line = route.toLine(map);
+                int target = line.stationCount() - 1;
+                if (line.stationName(target).isEmpty()) continue;
+                available.add(route);
+                labels.add(route.name() + "\n" + line.stationLabel(0) + " → " + line.stationLabel(target));
+            } catch (IllegalArgumentException ignored) {
+                // A route must still be usable before it can be offered for quick start.
+            }
+        }
+        if (available.isEmpty()) return;
+        int[] chosen = {-1};
+        AlertDialog.Builder prompt = new AlertDialog.Builder(this)
+                .setNegativeButton("暂不监测", null);
+        if (available.size() == 1) {
+            chosen[0] = 0;
+            quickStartPromptRouteId = available.get(0).id();
+            prompt.setTitle("开始监测这条线路？")
+                    .setMessage(labels.get(0) + "\n\n当前处于该线路的快捷开始时段，是否从起点开始监测？");
+        } else {
+            for (int i = 0; i < available.size(); i++) {
+                if (available.get(i).id().equals(quickStartPromptRouteId)) chosen[0] = i;
+            }
+            prompt.setTitle("当前时段有多条线路 · 是否开始监测？")
+                    .setSingleChoiceItems(labels.toArray(new String[0]), chosen[0], (dialog, which) -> {
+                        chosen[0] = which;
+                        quickStartPromptRouteId = available.get(which).id();
+                        ((AlertDialog) dialog).getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+                    });
+        }
+        quickStartDialog = prompt.setPositiveButton("开始监测", (dialog, which) -> {
+            if (chosen[0] >= 0) startQuickRoute(available.get(chosen[0]).id());
+        }).create();
+        quickStartDialog.setOnDismissListener(dialog -> {
+            quickStartDialog = null;
+            quickStartPromptRouteId = null;
+        });
+        quickStartDialog.show();
+        quickStartDialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(chosen[0] >= 0);
+    }
+
+    private void dismissQuickStartPrompt() {
+        if (quickStartDialog != null) quickStartDialog.dismiss();
+    }
+
+    private void startQuickRoute(String routeId) {
+        RideMonitor.State current = RideMonitor.current();
+        if (current != null && current.isActive()) {
+            showRide(current);
+            return;
+        }
+        RoutePath route = lines.findRoute(routeId);
+        if (route == null) {
+            toast("线路已不存在，请重新选择。");
+            return;
+        }
+        if (strategy == null) strategy = ReminderStrategy.INERTIAL;
+        if (!wasNotificationAsked() && ReminderAccess.hasSensor(this, strategy)
+                && ReminderAccess.notificationPermissionMissing(this)) {
+            pendingQuickRouteId = routeId;
+            requestNotificationPermission();
+            return;
+        }
+        monitorRoute(route);
+    }
+
+    private void addLibraryTabs(LinearLayout content, boolean mapsSelected) {
+        Button routesTab = Ui.button(this, "我的线路", !mapsSelected, this::showRoutes);
+        Button mapsTab = Ui.button(this, "线路图", mapsSelected, this::showMaps);
+        Ui.pairedButtons(content, routesTab, mapsTab);
+        Ui.space(content, 12);
+    }
+
+    private boolean showStorageProblem(LinearLayout content) {
+        String problem = lines.problem();
+        if (problem == null) return false;
+        LinearLayout card = Ui.card(this);
+        card.addView(Ui.text(this, "本地数据暂时无法使用", 20, Ui.ALERT, true));
+        Ui.space(card, 8);
+        card.addView(Ui.text(this, problem, 15, Ui.MUTED, false));
+        content.addView(card, Ui.MATCH, Ui.WRAP);
+        return true;
+    }
+
+    private void showMaps() {
+        LinearLayout content = page(Screen.MAPS, "线路图", "返回");
+        addLibraryTabs(content, true);
+        if (showStorageProblem(content)) return;
+        content.addView(Ui.text(this, "线路图保存固定的地点和连接。监测时保留完整图，并在其上突出所选线路。",
+                15, Ui.MUTED, false));
+        Ui.space(content, 12);
+        content.addView(Ui.button(this, "＋ 新建线路图", true, () -> showMapEditor(null, null)), Ui.MATCH, Ui.WRAP);
+        for (RouteMap map : lines.maps()) {
+            Ui.space(content, 12);
+            LinearLayout card = Ui.card(this);
+            card.addView(Ui.text(this, map.name(), 22, Ui.INK, true));
+            card.addView(Ui.text(this, map.places().size() + " 个地点 · " + map.links().size() + " 个连接",
+                    14, Ui.MUTED, false));
+            boolean builtIn = BuiltInMaps.isBuiltIn(map);
+            if (builtIn) {
+                card.addView(Ui.text(this, "北京轨道交通线网图 · 离线内置", 14, Ui.MUTED, false));
+            }
+            RouteMapView view = new RouteMapView(this, map);
+            card.addView(view, Ui.MATCH, Ui.dp(this, 240));
+            Ui.space(card, 8);
+            Button viewMap = Ui.button(this, "查看完整线路图", false, () -> LineDiagram.show(this, map, null));
+            Button extract = Ui.button(this, "摘取线路", true, () -> showEditor(null, false, null, map.id()));
+            if (builtIn) {
+                Ui.pairedButtons(card, viewMap, extract);
+            } else {
+                card.addView(viewMap, Ui.MATCH, Ui.WRAP);
+                Ui.space(card, 8);
+                Ui.pairedButtons(card, Ui.button(this, "编辑线路图", false, () -> showMapEditor(map, null)), extract);
+            }
+            content.addView(card, Ui.MATCH, Ui.WRAP);
+        }
+    }
+
+    private void showMapEditor(RouteMap map, Bundle draft) {
+        if (BuiltInMaps.isBuiltIn(map)) {
+            toast("内置线路图为只读，可查看或摘取线路。");
+            showMaps();
+            return;
+        }
+        editingMapId = map == null ? null : map.id();
+        LinearLayout content = page(Screen.MAP_EDITOR, map == null ? "新建线路图" : "编辑线路图", "返回");
+        mapEditor = new RouteMapEditor(this, content, map, draft, new RouteMapEditor.Actions() {
             @Override
-            public void save(MetroLine saved) {
-                lines.save(saved);
-                toast("线路已保存");
-                if (fromSetup) showSetup();
-                else showRoutes();
+            public void save(RouteMap saved) {
+                try {
+                    lines.saveMap(saved);
+                    toast("线路图已保存");
+                    showMaps();
+                } catch (IllegalArgumentException | IllegalStateException e) {
+                    showDataError(e);
+                }
             }
 
             @Override
             public void delete(String id) {
-                lines.delete(id);
-                if (setupDraft != null && setupDraft.lineId.equals(id)) setupDraft = null;
-                toast("线路已删除");
-                showRoutes();
+                try {
+                    lines.deleteMap(id);
+                    toast("线路图已删除");
+                    showMaps();
+                } catch (IllegalArgumentException | IllegalStateException e) {
+                    showDataError(e);
+                }
+            }
+
+            @Override
+            public void cancel() {
+                showMaps();
+            }
+        });
+    }
+
+    private void showEditor(RoutePath route, boolean fromSetup, Bundle draft) {
+        showEditor(route, fromSetup, draft, null);
+    }
+
+    private void showEditor(RoutePath route, boolean fromSetup, Bundle draft, String preferredMap) {
+        List<RouteMap> maps = new ArrayList<>(lines.maps());
+        if (maps.isEmpty()) {
+            showMapEditor(null, null);
+            return;
+        }
+        if (preferredMap != null) {
+            for (int i = 0; i < maps.size(); i++) {
+                if (maps.get(i).id().equals(preferredMap)) {
+                    maps.add(0, maps.remove(i));
+                    break;
+                }
+            }
+        }
+        editingLineId = route == null ? null : route.id();
+        editorFromSetup = fromSetup;
+        LinearLayout content = page(Screen.EDITOR, route == null ? "新建线路" : "编辑线路", "返回");
+        editor = new RouteEditor(this, content, maps, route, draft, new RouteEditor.Actions() {
+            @Override
+            public void save(RoutePath saved) {
+                try {
+                    lines.saveRoute(saved);
+                    boolean pathChanged = route == null || !route.mapId().equals(saved.mapId())
+                            || !route.placeIds().equals(saved.placeIds());
+                    if (pathChanged && setupDraft != null && setupDraft.lineId.equals(saved.id())) {
+                        setupDraft = new RideSetupView.Draft(saved.id());
+                        setupDraft.target = saved.placeIds().size() - 1;
+                    }
+                    toast("线路已保存");
+                    if (fromSetup) showSetup();
+                    else showRoutes();
+                } catch (IllegalArgumentException | IllegalStateException e) {
+                    showDataError(e);
+                }
+            }
+
+            @Override
+            public void delete(String id) {
+                try {
+                    lines.deleteRoute(id);
+                    if (setupDraft != null && setupDraft.lineId.equals(id)) setupDraft = null;
+                    toast("线路已删除，来源线路图已保留");
+                    showRoutes();
+                } catch (IllegalArgumentException | IllegalStateException e) {
+                    showDataError(e);
+                }
             }
 
             @Override
@@ -260,22 +547,48 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void selectLine(MetroLine line) {
-        if (setupDraft == null || !setupDraft.lineId.equals(line.id())) {
-            setupDraft = new RideSetupView.Draft(line.id());
+    private void monitorRoute(RoutePath route) {
+        RouteMap map = lines.findMap(route.mapId());
+        if (map == null) {
+            toast("线路图已不存在，请重新编辑线路。");
+            return;
         }
-        showSetup();
+        if (strategy == null) {
+            showHome();
+            return;
+        }
+        if (!ReminderAccess.hasSensor(this, strategy)) {
+            updateAccess();
+            toast("当前设备无法使用此提醒方案。");
+            return;
+        }
+        try {
+            MetroLine line = route.toLine(map);
+            if (line.stationName(line.stationCount() - 1).isEmpty()) {
+                new AlertDialog.Builder(this).setTitle("终点尚未命名")
+                        .setMessage("末站将作为提醒站，需要先补全站名。请编辑来源线路图「" + map.name()
+                                + "」，为「" + line.stationLabel(line.stationCount() - 1) + "」填写名称后再监测。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("编辑线路图", (dialog, which) -> showMapEditor(map, null)).show();
+                return;
+            }
+            RidePlan plan = new RidePlan(map, route, 0, Direction.FORWARD,
+                    line.stationCount() - 1);
+            RideService.start(this, strategy, plan);
+        } catch (IllegalArgumentException e) {
+            toast("请先编辑线路：" + e.getMessage());
+        }
     }
 
     private void showSetup() {
-        MetroLine line = setupDraft == null ? null : lines.find(setupDraft.lineId);
-        if (line == null) {
+        RoutePath route = setupDraft == null ? null : lines.findRoute(setupDraft.lineId);
+        RouteMap map = route == null ? null : lines.findMap(route.mapId());
+        if (route == null || map == null) {
             showRoutes();
             return;
         }
         LinearLayout content = page(Screen.SETUP, "设置行程", "返回");
-        addAccess(content);
-        setup = new RideSetupView(this, content, line, setupDraft, new RideSetupView.Actions() {
+        setup = new RideSetupView(this, content, map, route, setupDraft, new RideSetupView.Actions() {
             @Override
             public void start(RidePlan plan) {
                 if (!ReminderAccess.hasSensor(MainActivity.this, strategy)) {
@@ -287,16 +600,29 @@ public final class MainActivity extends Activity {
 
             @Override
             public void nameStation(int index, String name) {
-                lines.save(line.withStationName(index, name));
-                showSetup();
+                if (BuiltInMaps.isBuiltIn(map)) {
+                    toast("内置线路图为只读，站名不可修改。");
+                    return;
+                }
+                try {
+                    lines.saveMap(map.withPlaceName(route.placeIds().get(index), name));
+                    showSetup();
+                } catch (IllegalArgumentException | IllegalStateException e) {
+                    showDataError(e);
+                }
             }
 
             @Override
             public void editLine() {
-                showEditor(line, true, null);
+                showEditor(route, true, null);
             }
         });
         updateAccess();
+    }
+
+    private void showDataError(RuntimeException error) {
+        new AlertDialog.Builder(this).setTitle("无法保存更改")
+                .setMessage(error.getMessage()).setPositiveButton("知道了", null).show();
     }
 
     private void addAccess(LinearLayout content) {
@@ -319,9 +645,10 @@ public final class MainActivity extends Activity {
     }
 
     private void updateAccess() {
-        if (accessText == null || strategy == null) return;
-        boolean sensorAvailable = ReminderAccess.hasSensor(this, strategy);
+        boolean sensorAvailable = ReminderAccess.hasSensor(this,
+                strategy == null ? ReminderStrategy.INERTIAL : strategy);
         if (setup != null) setup.setSensorAvailable(sensorAvailable);
+        if (accessText == null) return;
         boolean appEnabled = ReminderAccess.appNotificationsEnabled(this);
         boolean monitor = appEnabled && ReminderAccess.channelEnabled(this, RideNotifications.MONITOR_CHANNEL);
         boolean arrival = appEnabled && ReminderAccess.channelEnabled(this, RideNotifications.ARRIVAL_CHANNEL);
@@ -362,6 +689,7 @@ public final class MainActivity extends Activity {
         for (Intent intent : choices) {
             try {
                 startActivity(intent);
+                quickStartGate.openingSystemScreen();
                 return;
             } catch (ActivityNotFoundException | SecurityException ignored) {
                 // Some devices only expose the less specific Settings pages.
@@ -382,17 +710,26 @@ public final class MainActivity extends Activity {
     private void requestNotificationPermission() {
         if (Build.VERSION.SDK_INT < 33) return;
         getPreferences(MODE_PRIVATE).edit().putBoolean(NOTIFICATION_ASKED, true).apply();
+        quickStartGate.openingSystemScreen();
         requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_REQUEST);
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
-        if (requestCode == NOTIFICATION_REQUEST) updateAccess();
+        if (requestCode == NOTIFICATION_REQUEST) {
+            updateAccess();
+            if (pendingQuickRouteId != null) {
+                String routeId = pendingQuickRouteId;
+                pendingQuickRouteId = null;
+                startQuickRoute(routeId);
+            }
+        }
     }
 
     private void onRideChanged(RideMonitor.State state) {
         if (state == null) return;
+        if (state.isActive()) dismissQuickStartPrompt();
         if (stops != null) stops.update(state);
         else if (ride != null) ride.update(state);
         else if (state.isActive() || screen == Screen.RIDE) showRide(state);
@@ -464,8 +801,7 @@ public final class MainActivity extends Activity {
         }
         RideMonitor.publish(null);
         if (state != null && state.mode == RideMonitor.Mode.ARRIVED) RideNotifications.clearArrival(this);
-        if (state != null && state.mode == RideMonitor.Mode.FAILED && setupDraft != null) showSetup();
-        else if (strategy != null) showRoutes();
+        if (strategy != null) showRoutes();
         else showHome();
     }
 
@@ -479,8 +815,14 @@ public final class MainActivity extends Activity {
         switch (screen) {
             case HOME -> finish();
             case ROUTES -> showHome();
+            case MAPS -> showRoutes();
             case EDITOR -> editor.requestClose();
+            case MAP_EDITOR -> mapEditor.requestClose();
             case SETUP -> showRoutes();
+            case QUICK_START -> {
+                if (quickStartReturn == Screen.HOME || strategy == null) showHome();
+                else showRoutes();
+            }
             case RIDE -> leaveRide();
             case STOPS -> {
                 RideMonitor.State state = RideMonitor.current();
@@ -492,12 +834,18 @@ public final class MainActivity extends Activity {
     }
 
     private LinearLayout page(Screen destination, String title, String backLabel) {
+        dismissQuickStartPrompt();
+        if (quickStartSettings != null) {
+            quickStartSettings.close();
+            quickStartSettings = null;
+        }
         View focus = getCurrentFocus();
-        if (focus != null && (screen == Screen.EDITOR || screen == Screen.SETUP)) {
+        if (focus != null && (screen == Screen.EDITOR || screen == Screen.MAP_EDITOR || screen == Screen.SETUP)) {
             getSystemService(InputMethodManager.class).hideSoftInputFromWindow(focus.getWindowToken(), 0);
         }
         screen = destination;
         editor = null;
+        mapEditor = null;
         setup = null;
         ride = null;
         stops = null;

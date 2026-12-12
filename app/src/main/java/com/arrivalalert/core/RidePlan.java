@@ -1,6 +1,6 @@
 package com.arrivalalert.core;
 
-/** A ride from an origin to a named target on one line in the selected direction. */
+/** A ride over stored line occurrences, optionally retaining its immutable source map and path. */
 public final class RidePlan {
     public enum Direction {
         FORWARD(1),
@@ -17,12 +17,23 @@ public final class RidePlan {
         }
     }
 
+    private final RouteMap map;
+    private final RoutePath route;
     private final MetroLine line;
     private final int origin;
     private final Direction direction;
     private final int target;
 
     public RidePlan(MetroLine line, int origin, Direction direction, int target) {
+        this(null, null, line, origin, direction, target);
+    }
+
+    public RidePlan(RouteMap map, RoutePath route, int origin, Direction direction, int target) {
+        this(map, route, project(map, route), origin, direction, target);
+    }
+
+    private RidePlan(RouteMap map, RoutePath route, MetroLine line, int origin,
+            Direction direction, int target) {
         if (line == null || direction == null) {
             throw new IllegalArgumentException("Line and direction are required");
         }
@@ -33,10 +44,20 @@ public final class RidePlan {
         if (line.stationName(target).isEmpty()) {
             throw new IllegalArgumentException("Target station must have a name");
         }
+        this.map = map;
+        this.route = route;
         this.line = line;
         this.origin = origin;
         this.direction = direction;
         this.target = target;
+    }
+
+    public RouteMap map() {
+        return map;
+    }
+
+    public RoutePath route() {
+        return route;
     }
 
     public MetroLine line() {
@@ -70,5 +91,12 @@ public final class RidePlan {
     /** Includes the origin and target. */
     public boolean containsStation(int stationIndex) {
         return stationIndex >= Math.min(origin, target) && stationIndex <= Math.max(origin, target);
+    }
+
+    private static MetroLine project(RouteMap map, RoutePath route) {
+        if (map == null || route == null) {
+            throw new IllegalArgumentException("线路图和线路不能为空");
+        }
+        return route.toLine(map);
     }
 }
