@@ -175,6 +175,36 @@ public final class SubwayArtworkTest {
     }
 
     @Test
+    public void huoyingToTerminal3FollowsSmoothTracksInBothDirections() throws Exception {
+        RouteMap map = RouteCodec.decodeMap(asset("route-map.json"));
+        SubwayArtwork.Data artwork = SubwayArtwork.parse(asset("artwork.json"));
+        String origin = placeId(map, "霍营");
+        String target = placeId(map, "3号航站楼");
+        RoutePath route = RoutePlanner.find(map, "out", "去机场", origin, target, Collections.emptyList());
+        RoutePath back = RoutePlanner.find(map, "back", "返程", target, origin, Collections.emptyList());
+        assertEquals(Arrays.asList("霍营", "立水桥", "北苑", "望京西", "太阳宫", "三元桥", "3号航站楼"),
+                route.toLine(map).stations());
+        List<SubwayArtwork.Polyline> paths = SubwayArtwork.selectRoute(map, route).paths(artwork);
+        List<SubwayArtwork.Polyline> reverse = SubwayArtwork.selectRoute(map, back).paths(artwork);
+        int[] colors = {0xffffd727, 0xffffd727, 0xffffd727, 0xff01aba0, 0xff009dc6, 0xff9e96ae};
+        assertEquals(colors.length, paths.size());
+        assertEquals(paths.size(), reverse.size());
+        for (int i = 0; i < paths.size(); i++) {
+            SubwayArtwork.Polyline path = paths.get(i);
+            assertSame(path, reverse.get(paths.size() - 1 - i));
+            assertEquals(colors[i], path.color);
+            // On this journey sharp changes of direction only occur at stations.
+            float[] p = path.points;
+            for (int k = 2; k < p.length - 2; k += 2) {
+                double ax = p[k] - p[k - 2], ay = p[k + 1] - p[k - 1];
+                double bx = p[k + 2] - p[k], by = p[k + 3] - p[k + 1];
+                double cosine = (ax * bx + ay * by) / (Math.hypot(ax, ay) * Math.hypot(bx, by));
+                assertTrue("Abrupt bend at " + p[k] + "," + p[k + 1], cosine > Math.cos(Math.toRadians(10)));
+            }
+        }
+    }
+
+    @Test
     public void repeatedSharedLinkCanUseDifferentTracksAtDifferentOccurrences() {
         RouteMap base = geometryMap();
         List<RouteMap.Link> links = new ArrayList<>(base.links());

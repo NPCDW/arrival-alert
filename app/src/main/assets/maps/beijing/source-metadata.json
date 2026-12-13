@@ -3,7 +3,7 @@
   "sourceRenderer": "https://m.amap.com/subway/subwayapi.js",
   "artworkId": "beijing-reference-20261212",
   "reference": "用户提供的北京轨道交通线网图；站点坐标和区间路径按参考图校准",
-  "layoutSha256": "432df386de076dce9d2df679ad78f2b6abcd5155406ca03de76bf685169a1dcc",
+  "layoutSha256": "2a29d3f9efe21b22505c9c486175239297d2fdeaae0acb04ab698d60ea2ed3eb",
   "sourceSha256": "c632b7865e561e41ba85dd3ffa959a9352c4cd7e5d9f011804199bcfdcc6766c",
   "sourcePage": "https://www.amap.com/ssr/subway/beijing-1100#city=1100",
   "capturedOn": "2026-12-12",

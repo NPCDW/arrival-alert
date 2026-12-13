@@ -57,38 +57,50 @@ public final class VerifyBeijingReference {
         }
         if (checked <= 250) throw new IllegalStateException("Too few reference tracks checked: " + checked);
         System.out.println("Verified " + checked + " retained paths against reference track pixels");
-        verifyLine13Centers(image, artwork, map, stations, visuals);
+        verifyRouteCenters(image, artwork, map, stations, visuals);
         verifyCalibrationResources(assets, image, artwork, map, stations, visuals);
     }
 
-    private static void verifyLine13Centers(BufferedImage image, JSONObject artwork, JSONObject map,
+    private record Track(String lineId, String linkSuffix) {}
+
+    private static void verifyRouteCenters(BufferedImage image, JSONObject artwork, JSONObject map,
             Map<String, JSONObject> stations, Map<String, JSONObject> visuals) {
-        String[] routeLinks = {
-                "110100033066013:110100033066014", // 五道口 → 上地
-                "110100023118014:110100033066013", // 上地 → 清河站
-                "110100023118008:110100023118014", // 清河站 → 西二旗
-                "110100023118008:110100033066011", // 西二旗 → 龙泽
-                "110100033066010:110100033066011", // 龙泽 → 回龙观
-                "110100023114015:110100033066010"  // 回龙观 → 霍营
+        String line13 = "110100033066";
+        Track[] routeLinks = {
+                new Track(line13, "110100033066013:110100033066014"), // 五道口 → 上地
+                new Track(line13, "110100023118014:110100033066013"), // 上地 → 清河站
+                new Track(line13, "110100023118008:110100023118014"), // 清河站 → 西二旗
+                new Track(line13, "110100023118008:110100033066011"), // 西二旗 → 龙泽
+                new Track(line13, "110100033066010:110100033066011"), // 龙泽 → 回龙观
+                new Track(line13, "110100023114015:110100033066010"), // 回龙观 → 霍营
+                new Track(line13, "110100023100020:110100023114015"), // 霍营 → 立水桥
+                new Track(line13, "110100023100020:110100033066007"), // 立水桥 → 北苑
+                new Track(line13, "110100023070002:110100033066007"), // 北苑 → 望京西
+                new Track("900000099933", "110100023070002:110100023282014"), // 望京西 → 太阳宫
+                new Track("110100023282", "110100023096003:110100023282014"), // 太阳宫 → 三元桥
+                new Track("110100023096", "110100023096001:110100023096003")  // 三元桥 → 3号航站楼
         };
         Map<String, JSONObject> links = index(map.getJSONArray("links"));
-        JSONArray line = index(artwork.getJSONArray("lines")).get("110100033066").getJSONArray("points");
+        Map<String, JSONObject> lines = index(artwork.getJSONArray("lines"));
         int total = 0;
-        for (String suffix : routeLinks) {
-            String id = "amap:beijing:link:" + suffix;
+        for (Track track : routeLinks) {
+            String id = "amap:beijing:link:" + track.linkSuffix();
+            JSONObject line = lines.get(track.lineId());
+            String color = line.getString("color");
+            int rgb = Integer.parseInt(color.substring(1), 16);
             JSONObject link = links.get(id);
             JSONObject from = stations.get(link.getString("from"));
             JSONObject to = stations.get(link.getString("to"));
             JSONArray points = null;
             for (Object value : visuals.get(id).getJSONArray("paths")) {
                 JSONObject path = (JSONObject) value;
-                if ("#FFD727".equals(path.getString("color"))) {
-                    if (points != null) throw new IllegalStateException("Duplicate 13号线 path: " + id);
+                if (color.equals(path.getString("color"))) {
+                    if (points != null) throw new IllegalStateException("Duplicate path: " + id);
                     points = path.getJSONArray("points");
                 }
             }
-            if (points == null) throw new IllegalStateException("Missing 13号线 path: " + id);
-            int sampled = 0;
+            if (points == null) throw new IllegalStateException("Missing path: " + id);
+            int sampled = 0, eligible = 0;
             double maxError = 0, squaredError = 0;
             for (int i = 1; i < points.length(); i++) {
                 JSONArray a = points.getJSONArray(i - 1), b = points.getJSONArray(i);
@@ -99,69 +111,62 @@ public final class VerifyBeijingReference {
                 for (int step = 0; step < steps; step++) {
                     double x = a.getDouble(0) + dx * (step + .5) / steps;
                     double y = a.getDouble(1) + dy * (step + .5) / steps;
-                    // Canonical transfer centers sit between the colored tracks. Only the
-                    // symbol-covered connectors may leave the actual yellow centerline.
+                    // A transfer symbol can be centered between two tracks.
                     if (stationDistance(from, x, y) < 20 || stationDistance(to, x, y) < 20) continue;
-                    double error = centerError(image, x, y, -dy / length, dx / length);
+                    eligible++;
+                    double error = centerError(image, x, y, -dy / length, dx / length, rgb);
+                    // The airport track passes under Line 14 and widens at the terminal forks.
+                    if (Double.isNaN(error) && track.lineId().equals("110100023096")) continue;
+                    if (Double.isNaN(error)) throw new IllegalStateException("Incomplete track at " + x + "," + y);
                     if (error > .75) {
                         throw new IllegalStateException(from.getString("name") + " → " + to.getString("name")
-                                + " is off the yellow track center by " + error + " px at " + x + "," + y);
+                                + " is off the track center by " + error + " px at " + x + "," + y);
                     }
                     sampled++;
                     maxError = Math.max(maxError, error);
                     squaredError += error * error;
                 }
             }
-            if (sampled < 10) throw new IllegalStateException("Too few center samples: " + id);
-            if (stationDistance(from, points.getJSONArray(0).getDouble(0), points.getJSONArray(0).getDouble(1)) > .001
-                    || stationDistance(to, points.getJSONArray(points.length() - 1).getDouble(0),
-                            points.getJSONArray(points.length() - 1).getDouble(1)) > .001) {
-                throw new IllegalStateException("13号线 path lost its canonical endpoints: " + id);
-            }
-            if (!containsPath(line, points)) {
-                throw new IllegalStateException("13号线 whole-line geometry differs from its route edge: " + id);
-            }
+            if (sampled < 10 || sampled < eligible * .8) throw new IllegalStateException("Too few center samples: " + id);
             total += sampled;
             System.out.printf("Centered %s → %s: %d samples, max %.3f px, RMS %.3f px%n",
                     from.getString("name"), to.getString("name"), sampled,
                     maxError, Math.sqrt(squaredError / sampled));
         }
-        if (total < 500) throw new IllegalStateException("Too few 13号线 center samples: " + total);
-        System.out.println("Verified " + total + " 13号线 center samples with a 0.75 px maximum error");
+        if (total < 2900) throw new IllegalStateException("Too few track center samples: " + total);
+        System.out.println("Verified " + total + " center samples with a 0.75 px maximum error");
     }
 
-    private static double centerError(BufferedImage image, double x, double y, double nx, double ny) {
+    private static double centerError(BufferedImage image, double x, double y, double nx, double ny, int color) {
         double first = Double.NaN, last = Double.NaN;
         int hits = 0;
         // Interpolate actual JPEG pixels along the path normal, rather than accepting any
         // matching pixel in a ±3 px square. An 11 px stripe can otherwise hide a 2 px offset.
         for (int i = -180; i <= 180; i++) {
             double offset = i * .05;
-            if (isYellow(image, x + nx * offset, y + ny * offset)) {
+            // Canvas maps the bitmap edges to the artwork bounds. Pixel centers are at i + 0.5.
+            if (matchesColor(image, x + nx * offset - .5, y + ny * offset - .5, color)) {
                 if (hits == 0) first = offset;
                 last = offset;
                 hits++;
             }
         }
         double width = last - first + .05;
-        if (hits == 0 || width < 8 || width > 13 || hits * .05 < width - .1) {
-            throw new IllegalStateException("Missing complete yellow cross-section at " + x + "," + y);
-        }
+        if (hits == 0 || width < 10 || width > 12 || hits * .05 < width - .1) return Double.NaN;
         return Math.abs((first + last) / 2);
     }
 
-    private static boolean isYellow(BufferedImage image, double x, double y) {
+    private static boolean matchesColor(BufferedImage image, double x, double y, int color) {
         int ix = (int) Math.floor(x), iy = (int) Math.floor(y);
         if (ix < 0 || iy < 0 || ix + 1 >= image.getWidth() || iy + 1 >= image.getHeight()) return false;
         double fx = x - ix, fy = y - iy, distance = 0;
-        int[] target = {255, 215, 39};
         for (int channel = 0; channel < 3; channel++) {
             int shift = 16 - channel * 8;
             double top = (image.getRGB(ix, iy) >> shift & 255) * (1 - fx)
                     + (image.getRGB(ix + 1, iy) >> shift & 255) * fx;
             double bottom = (image.getRGB(ix, iy + 1) >> shift & 255) * (1 - fx)
                     + (image.getRGB(ix + 1, iy + 1) >> shift & 255) * fx;
-            double error = top * (1 - fy) + bottom * fy - target[channel];
+            double error = top * (1 - fy) + bottom * fy - (color >> shift & 255);
             distance += error * error;
         }
         return distance < 55 * 55;
@@ -210,14 +215,20 @@ public final class VerifyBeijingReference {
                 throw new IllegalStateException("Artwork/layout paths differ: " + id);
             }
             for (Object item : paths) {
-                JSONArray points = ((JSONObject) item).getJSONArray("points");
+                JSONObject path = (JSONObject) item;
+                JSONArray points = path.getJSONArray("points");
                 if (points.length() < 2
                         || stationDistance(stations.get(link.getString("from")), points.getJSONArray(0).getDouble(0),
-                                points.getJSONArray(0).getDouble(1)) > 16
+                                points.getJSONArray(0).getDouble(1)) > .001
                         || stationDistance(stations.get(link.getString("to")),
                                 points.getJSONArray(points.length() - 1).getDouble(0),
-                                points.getJSONArray(points.length() - 1).getDouble(1)) > 16) {
+                                points.getJSONArray(points.length() - 1).getDouble(1)) > .001) {
                     throw new IllegalStateException("Path lost its canonical endpoints: " + id);
+                }
+                if (layoutLines.values().stream().noneMatch(line ->
+                        line.getString("color").equals(path.getString("color"))
+                                && containsPath(line.getJSONArray("points"), points))) {
+                    throw new IllegalStateException("Whole-line geometry differs from its route edge: " + id);
                 }
             }
         }

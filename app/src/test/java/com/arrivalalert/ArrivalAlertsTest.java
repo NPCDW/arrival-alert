@@ -65,20 +65,44 @@ public final class ArrivalAlertsTest {
     }
 
     @Test
-    public void shortBrakeStillConfirmsArrivalAfterThePhoneVibrates() {
+    public void sustainedBrakeStillConfirmsArrivalAfterThePhoneVibrates() {
         RidePlan plan = new RidePlan(line, 0, FORWARD, 1);
         RideEstimator estimator = new InertialRideEstimator(plan, 0);
         ArrivalAlerts alerts = new ArrivalAlerts(plan);
         List<ArrivalAlerts.Cue> cues = new ArrayList<>();
+        int motorSamplesSkipped = 0;
         estimator.confirmCruising(0);
-        for (long ms = 0; ms < 7_000; ms += 40) {
-            if (alerts.isMotorSample(ms)) continue;
-            float x = ms >= 2_000 && ms < 3_800 ? -0.40f : 0f;
+        for (long ms = 0; ms < 13_000; ms += 40) {
+            if (alerts.isMotorSample(ms)) {
+                motorSamplesSkipped++;
+                continue;
+            }
+            // Seven seconds leaves room for filtering before the five-second brake threshold.
+            float x = ms >= 2_000 && ms < 9_000 ? -0.40f : 0f;
             ArrivalAlerts.Cue cue = alerts.next(estimator.accept(ms, x, 0, 9.81f));
             if (cue != NONE) cues.add(cue);
             if (cue == APPROACHING) alerts.startedApproachPulse(ms);
         }
+        assertTrue(motorSamplesSkipped > 0);
         assertEquals(Arrays.asList(APPROACHING, ARRIVED), cues);
+    }
+
+    @Test
+    public void repeatedShortBrakesDoNotAlertOrCountStops() {
+        RidePlan plan = new RidePlan(line, 0, FORWARD, 1);
+        RideEstimator estimator = new InertialRideEstimator(plan, 0);
+        ArrivalAlerts alerts = new ArrivalAlerts(plan);
+        estimator.confirmCruising(0);
+        for (long ms = 0; ms < 24_000; ms += 40) {
+            // Three four-second brakes exceed five seconds only if separate signals accumulate.
+            boolean braking = (ms >= 2_000 && ms < 6_000)
+                    || (ms >= 9_000 && ms < 13_000)
+                    || (ms >= 16_000 && ms < 20_000);
+            Snapshot sample = estimator.accept(ms, braking ? -0.40f : 0f, 0, 9.81f);
+            assertEquals(CRUISING, sample.phase());
+            assertEquals(0, sample.stationIndex());
+            assertEquals(NONE, alerts.next(sample));
+        }
     }
 
     @Test

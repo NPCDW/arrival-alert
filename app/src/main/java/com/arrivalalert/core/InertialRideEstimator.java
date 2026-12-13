@@ -14,11 +14,11 @@ public final class InertialRideEstimator implements RideEstimator {
     private static final double FILTER_MS = 175;
 
     private static final double DEPART_ACCEL = 0.34;
-    private static final long DEPART_MS = 1_200;
+    private static final long DEPART_MS = 5_000;
     private static final double EASE_ACCEL = 0.18;
     private static final long EASE_MS = 650;
     private static final double BRAKE_ACCEL = 0.32;
-    private static final long BRAKE_MS = 1_100;
+    private static final long BRAKE_MS = 5_000;
     private static final long LOST_BRAKE_MS = 1_000;
     private static final double CANDIDATE_ALIGNMENT = 0.78;
     private static final double BRAKE_ALIGNMENT = 0.65;
@@ -86,6 +86,7 @@ public final class InertialRideEstimator implements RideEstimator {
             return state;
         }
         if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) {
+            breakContinuity();
             return checkSensorTimeout(); // Invalid readings do not refresh the last valid observation.
         }
         long gap = elapsedMs - lastObservationMs();

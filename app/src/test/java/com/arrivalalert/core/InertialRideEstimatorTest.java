@@ -34,10 +34,10 @@ public final class InertialRideEstimatorTest {
         assertState(waiting, WAITING, NONE, 0);
         assertSame(waiting, trace.quiet(2_200));
 
-        assertState(trace.pulse(4_000, 0.96), STARTING, NONE, 0);
+        assertState(trace.pulse(6_000, 0.96), STARTING, NONE, 0);
         Snapshot cruising = trace.quiet(1_100);
         assertState(cruising, CRUISING, NONE, 0);
-        assertState(trace.pulse(4_000, -0.96), BRAKING, NONE, 0);
+        assertState(trace.pulse(6_000, -0.96), BRAKING, NONE, 0);
         Snapshot firstStop = trace.quiet(2_400);
         assertState(firstStop, AT_STATION, NONE, 1);
         assertState(cruising, CRUISING, NONE, 0);
@@ -119,7 +119,9 @@ public final class InertialRideEstimatorTest {
         trace.quiet(3_000);
         assertState(trace.pulse(4_000, 0.75), CRUISING, NONE, 0);
         trace.quiet(3_000);
-        assertState(trace.pulse(2_400, -0.80), BRAKING, NONE, 0);
+        assertState(trace.pulse(2_400, -0.80), CRUISING, NONE, 0);
+        assertState(trace.quiet(2_400), CRUISING, NONE, 0);
+        assertState(trace.pulse(6_000, -0.50), BRAKING, NONE, 0);
         assertState(trace.quiet(2_400), CRUISING, NONE, 0);
         assertState(trace.pulse(8_000, -0.96), BRAKING, NONE, 0);
         assertState(trace.quiet(2_400), ARRIVED, NONE, 1);
@@ -135,14 +137,14 @@ public final class InertialRideEstimatorTest {
         assertSame(cruising, trace.quiet(180_000));
         assertSame(cruising, trace.pulse(550, -1.12));
         assertSame(cruising, trace.quiet(2_400));
-        assertSame(cruising, trace.samples(720, ignored -> -0.89, 0));
-        assertSame(cruising, trace.samples(720, ignored -> 0, 0.92));
+        assertSame(cruising, trace.samples(3_500, ignored -> -0.89, 0));
+        assertSame(cruising, trace.samples(3_500, ignored -> 0, 0.92));
         assertSame(cruising, trace.quiet(2_400));
 
-        Snapshot weak = trace.samples(1_480, ignored -> 0.40, 0);
-        assertState(weak, BRAKING, NONE, 0);
-        assertSame(weak, trace.estimator.confirmCruising(trace.now));
-        assertState(trace.quiet(2_400), CRUISING, NONE, 0);
+        assertSame(cruising, trace.samples(1_480, ignored -> 0.40, 0));
+        assertSame(cruising, trace.quiet(2_400));
+        assertSame(cruising, trace.samples(6_000, ignored -> 0.25, 0));
+        assertSame(cruising, trace.quiet(2_400));
         // The rejected candidate does not make its direction a constraint on a future brake.
         assertState(trace.pulse(6_000, -1.02), BRAKING, NONE, 0);
         assertState(trace.quiet(2_400), ARRIVED, NONE, 1);
@@ -172,11 +174,11 @@ public final class InertialRideEstimatorTest {
     public void shortGapsAndReplayedSamplesDoNotCompleteDepartureEvidence() {
         Trace trace = new Trace(new RidePlan(line(), 0, FORWARD, 1), false);
         Snapshot waiting = trace.quiet(2_200);
-        assertSame(waiting, trace.samples(720, ignored -> 0.92, 0));
+        assertSame(waiting, trace.samples(4_000, ignored -> 0.92, 0));
         assertSame(waiting, trace.estimator.accept(trace.now - 160, 50f, 0f, 0f));
         trace.skip(700);
-        assertSame(waiting, trace.samples(720, ignored -> 0.92, 0));
-        assertState(trace.samples(720, ignored -> 0.92, 0), STARTING, NONE, 0);
+        assertSame(waiting, trace.samples(4_000, ignored -> 0.92, 0));
+        assertState(trace.samples(1_200, ignored -> 0.92, 0), STARTING, NONE, 0);
     }
 
     @Test
@@ -250,6 +252,107 @@ public final class InertialRideEstimatorTest {
         assertSame(arrived, trace.estimator.tick(trace.now + 8_000));
     }
 
+    @Test
+    public void departureAndBothBrakePathsRequireFiveSecondsOfContinuousSamples() {
+        for (int mode = 0; mode < 3; mode++) {
+            for (long finalStep : new long[] {1, 2}) {
+                SteadyTrace trace = steadyTrace(mode);
+                Snapshot initial = trace.estimator.snapshot();
+                float acceleration = mode == 0 ? 1.5f : -1.5f;
+                assertSame(initial, trace.samples(80, acceleration)); // The second sample starts the candidate.
+                assertSame(initial, trace.samples(4_999, acceleration));
+                assertSame(initial, trace.estimator.tick(trace.now + finalStep));
+                assertSame(initial, trace.estimator.accept(trace.now, 50f, 0f, 0f));
+                assertSame(initial, trace.estimator.accept(trace.now - 40, 50f, 0f, 0f));
+                assertState(trace.samples(finalStep, acceleration), mode == 0 ? STARTING : BRAKING, NONE, 0);
+            }
+        }
+    }
+
+    @Test
+    public void repeatedPhonePulsesSeparatedByQuietNeverStartOrCountAStop() {
+        for (int mode = 0; mode < 3; mode++) {
+            SteadyTrace trace = steadyTrace(mode);
+            Snapshot initial = trace.estimator.snapshot();
+            float acceleration = mode == 0 ? 1.5f : -1.5f;
+            for (int pulse = 0; pulse < 3; pulse++) {
+                assertSame(initial, trace.samples(4_000, acceleration));
+                assertSame(initial, trace.quiet(2_400));
+            }
+            assertState(trace.samples(5_500, acceleration), mode == 0 ? STARTING : BRAKING, NONE, 0);
+            if (mode != 0) {
+                assertState(trace.quiet(2_400), ARRIVED, NONE, 1);
+            }
+        }
+    }
+
+    @Test
+    public void directionChangesRestartDepartureAndBrakeCandidates() {
+        for (int mode = 0; mode < 3; mode++) {
+            SteadyTrace trace = steadyTrace(mode);
+            Snapshot initial = trace.estimator.snapshot();
+            float acceleration = mode == 0 ? 0.7f : -0.7f;
+            assertSame(initial, trace.samples(4_000, acceleration));
+            assertSame(initial, trace.samples(600, -acceleration));
+            assertSame(initial, trace.samples(4_000, acceleration));
+            assertState(trace.samples(1_600, acceleration), mode == 0 ? STARTING : BRAKING, NONE, 0);
+        }
+    }
+
+    @Test
+    public void samplingGapsOnlyPreserveCandidatesWithinTheContinuityLimit() {
+        for (int mode = 0; mode < 3; mode++) {
+            for (long gap : new long[] {250, 251}) {
+                SteadyTrace trace = steadyTrace(mode);
+                Snapshot initial = trace.estimator.snapshot();
+                float acceleration = mode == 0 ? 1.5f : -1.5f;
+                assertSame(initial, trace.samples(80, acceleration));
+                assertSame(initial, trace.samples(4_400, acceleration));
+                trace.now += gap;
+                assertSame(initial, trace.estimator.accept(trace.now, acceleration, 0f, 9.81f));
+                Snapshot next = trace.samples(600, acceleration);
+                if (gap == 250) {
+                    assertState(next, mode == 0 ? STARTING : BRAKING, NONE, 0);
+                } else {
+                    assertSame(initial, next);
+                    assertSame(initial, trace.samples(4_399, acceleration));
+                    assertState(trace.samples(1, acceleration), mode == 0 ? STARTING : BRAKING, NONE, 0);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void invalidReadingsRestartDepartureAndBrakeCandidates() {
+        float[][] invalid = {{Float.NaN, 0f, 9.81f}, {0f, Float.POSITIVE_INFINITY, 9.81f},
+                {0f, 0f, Float.NEGATIVE_INFINITY}};
+        for (int mode = 0; mode < 3; mode++) {
+            for (float[] sample : invalid) {
+                SteadyTrace trace = steadyTrace(mode);
+                Snapshot initial = trace.estimator.snapshot();
+                float acceleration = mode == 0 ? 1.5f : -1.5f;
+                assertSame(initial, trace.samples(80, acceleration));
+                assertSame(initial, trace.samples(4_000, acceleration));
+                trace.now += 40;
+                assertSame(initial, trace.estimator.accept(trace.now, sample[0], sample[1], sample[2]));
+                assertSame(initial, trace.samples(40, acceleration));
+                assertSame(initial, trace.samples(4_999, acceleration));
+                assertState(trace.samples(1, acceleration), mode == 0 ? STARTING : BRAKING, NONE, 0);
+            }
+        }
+    }
+
+    private static SteadyTrace steadyTrace(int mode) {
+        SteadyTrace trace = new SteadyTrace();
+        if (mode == 1) {
+            assertState(trace.estimator.confirmCruising(trace.now), CRUISING, NONE, 0);
+        } else if (mode == 2) {
+            assertState(trace.samples(5_500, 1.5f), STARTING, NONE, 0);
+            assertState(trace.quiet(2_400), CRUISING, NONE, 0);
+        }
+        return trace;
+    }
+
     private static MetroLine line() {
         return new MetroLine("local", "Test route", Arrays.asList("A", "B", "C", "D", "Outside"));
     }
@@ -258,6 +361,30 @@ public final class InertialRideEstimatorTest {
         assertEquals(phase, snapshot.phase());
         assertEquals(issue, snapshot.issue());
         assertEquals(station, snapshot.stationIndex());
+    }
+
+    /** Quiet baseline and constant motion for exact candidate timing without vibration or ramps. */
+    private static final class SteadyTrace {
+        final RideEstimator estimator = new InertialRideEstimator(new RidePlan(line(), 0, FORWARD, 1), START);
+        long now = START;
+
+        SteadyTrace() {
+            estimator.accept(now, 0f, 0f, 9.81f);
+            quiet(1_200);
+        }
+
+        Snapshot quiet(long duration) {
+            return samples(duration, 0f);
+        }
+
+        Snapshot samples(long duration, float acceleration) {
+            long end = now + duration;
+            while (now < end) {
+                now = Math.min(now + 40, end);
+                estimator.accept(now, acceleration, 0f, 9.81f);
+            }
+            return estimator.snapshot();
+        }
     }
 
     /** 25 Hz raw accelerometer including gravity, optional timestamp jitter and car vibration. */
