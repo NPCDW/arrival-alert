@@ -202,6 +202,7 @@ public final class VerifyBeijingReference {
             }
         }
         Map<String, JSONObject> layoutLinks = index(layout.getJSONArray("links"));
+        Map<String, JSONObject> artworkStations = index(artwork.getJSONArray("stations"));
         Map<String, JSONObject> layoutLines = index(layout.getJSONArray("lines"));
         if (stations.size() != 411 || visuals.size() != 499 || layoutLinks.size() != visuals.size()
                 || layoutLines.size() != 27 || map.getJSONArray("links").length() != visuals.size()) {
@@ -219,10 +220,12 @@ public final class VerifyBeijingReference {
                 JSONArray points = path.getJSONArray("points");
                 if (points.length() < 2
                         || stationDistance(stations.get(link.getString("from")), points.getJSONArray(0).getDouble(0),
-                                points.getJSONArray(0).getDouble(1)) > .001
+                                points.getJSONArray(0).getDouble(1))
+                                > (artworkStations.get(link.getString("from")).getBoolean("transfer") ? 16 : .001)
                         || stationDistance(stations.get(link.getString("to")),
                                 points.getJSONArray(points.length() - 1).getDouble(0),
-                                points.getJSONArray(points.length() - 1).getDouble(1)) > .001) {
+                                points.getJSONArray(points.length() - 1).getDouble(1))
+                                > (artworkStations.get(link.getString("to")).getBoolean("transfer") ? 16 : .001)) {
                     throw new IllegalStateException("Path lost its canonical endpoints: " + id);
                 }
                 if (layoutLines.values().stream().noneMatch(line ->

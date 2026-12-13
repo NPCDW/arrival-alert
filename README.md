@@ -60,7 +60,7 @@
 
 自建图、个人线路和快捷时段只保存在本机。升级时，旧线路会转换成链状线路图和对应线路，保留名称及站序，忽略旧的区间时间。应用没有云端同步，卸载或清除应用数据前请留意本地资料。
 
-内置「北京地铁」随安装包提供，只读且不联网更新。底图使用用户提供的[北京轨道交通线网图](app/src/main/assets/maps/beijing/reference-map.jpg)，选站位置和区间高亮按图中站点及轨道校正。项目于 2026-12-12 从[高德北京地铁页面](https://www.amap.com/ssr/subway/beijing-1100#city=1100)获取[线网数据](https://webapi.amap.com/subway/data/1100_drw_beijing.json)，据此整理出 27 条线路、411 个可选站点标识和 499 条连接。详见[来源记录](app/src/main/assets/maps/beijing/source-metadata.json)。
+内置「北京地铁」随安装包提供，只读且不联网更新。底图使用用户提供的[北京轨道交通线网图](app/src/main/assets/maps/beijing/reference-map.jpg)，选站位置和区间高亮按图中站点及轨道校正；共用换乘符号附近的各条线路分别沿自身轨道绘制，站名避开站点符号。项目于 2026-12-12 从[高德北京地铁页面](https://www.amap.com/ssr/subway/beijing-1100#city=1100)获取[线网数据](https://webapi.amap.com/subway/data/1100_drw_beijing.json)，据此整理出 27 条线路、411 个可选站点标识和 499 条连接。详见[来源记录](app/src/main/assets/maps/beijing/source-metadata.json)。
 
 图中两个「大红门」共用一个符号，点选时请根据相邻站区分，例如「海户屯」和「角门东」分别对应不同的站点记录。实际行驶方向、停站和换乘开放情况以现场为准。
 

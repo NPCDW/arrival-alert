@@ -92,6 +92,47 @@ public final class BeijingSubwayTest {
     }
 
     @Test
+    public void lineThirteenKeepsItsTrackStraightThroughSharedTransferSymbols() throws Exception {
+        RouteMap map = map();
+        JSONObject artwork = json("artwork.json");
+        JSONObject layout = json("reference-layout.json");
+        JSONObject shangdi = index(layout.getJSONArray("stations")).get(id(map, "上地"));
+        JSONObject drawnShangdi = index(artwork.getJSONArray("stations")).get(id(map, "上地"));
+        assertEquals("center", shangdi.getString("labelAlign"));
+        assertEquals(shangdi.getDouble("labelX"), drawnShangdi.getDouble("labelX"), 0);
+        assertEquals(shangdi.getJSONArray("labelBounds").toString(),
+                drawnShangdi.getJSONArray("labelBounds").toString());
+        assertTrue(shangdi.getJSONArray("labelBounds").getDouble(2)
+                < map.place(id(map, "上地")).x() - 8);
+
+        String[][] links = {
+                {"110100023118008:110100023118014", "西二旗清河站"},
+                {"110100023118014:110100033066013", "上地清河站"},
+                {"110100023118008:110100033066011", "西二旗龙泽"}
+        };
+        Map<String, JSONObject> paths = index(artwork.getJSONArray("links"));
+        for (String[] link : links) {
+            JSONArray routePoints = paths.get("amap:beijing:link:" + link[0])
+                    .getJSONArray("paths").getJSONObject(0).getJSONArray("points");
+            for (int i = 0; i < routePoints.length(); i++) {
+                if (link[1].equals("西二旗龙泽") && i > 0) continue;
+                assertEquals(link[1] + " must follow the 13 号线 centerline",
+                        1285, routePoints.getJSONArray(i).getDouble(0), 0.75);
+            }
+        }
+
+        JSONObject line = index(artwork.getJSONArray("lines")).get("110100033066");
+        JSONArray linePoints = line.getJSONArray("points");
+        for (int i = 0; i < linePoints.length(); i++) {
+            JSONArray point = linePoints.getJSONArray(i);
+            if (Math.abs(point.getDouble(1) - 463.5) < 0.01
+                    || Math.abs(point.getDouble(1) - 406) < 0.01) {
+                assertEquals(1285, point.getDouble(0), 0.75);
+            }
+        }
+    }
+
+    @Test
     public void topologyIsConnectedAndEveryLinkRetainsItsBentSourceGeometry() throws Exception {
         RouteMap map = map();
         JSONObject artwork = json("artwork.json");
