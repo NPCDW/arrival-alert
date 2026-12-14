@@ -1,6 +1,0 @@
-curl -L https://github.com/openai/codex/releases/latest/download/codex-x86_64-unknown-linux-musl.tar.gz | tar -xz
-mv codex-x86_64-unknown-linux-musl /usr/local/bin/codex
-curl -L https://github.com/openai/codex/releases/latest/download/codex-code-mode-host-x86_64-unknown-linux-musl.tar.gz | tar -xz
-mv codex-code-mode-host-x86_64-unknown-linux-musl /usr/local/bin/codex-code-mode-host
-codex
-

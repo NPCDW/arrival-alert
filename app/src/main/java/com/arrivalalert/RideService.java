@@ -51,7 +51,6 @@ public final class RideService extends Service implements SensorEventListener {
     private Snapshot lastSnapshot;
     private ArrivalAlerts alerts;
     private ArrivalAnnouncement announcement;
-    private String approachText;
     private long deadlineMs;
     private boolean finishing;
 
@@ -117,7 +116,7 @@ public final class RideService extends Service implements SensorEventListener {
         } else if (CALIBRATE.equals(action) && estimator != null && !finishing) {
             int station = intent.getIntExtra(STATION, -1);
             if (plan.containsStation(station)) {
-                onSnapshot(estimator.calibrate(station, SystemClock.elapsedRealtime()));
+                onSnapshot(estimator.calibrate(station, SystemClock.elapsedRealtime()), true);
             }
         } else if (CONFIRM_CRUISING.equals(action) && estimator != null && !finishing) {
             onSnapshot(estimator.confirmCruising(SystemClock.elapsedRealtime()));
@@ -175,8 +174,7 @@ public final class RideService extends Service implements SensorEventListener {
                 finish(RideMonitor.Mode.FAILED, null, "设备无法开始读取加速度数据。");
                 return;
             }
-            approachText = RideText.approaching(line.stationName(plan.target()));
-            announcement = new ArrivalAnnouncement(this, approachText);
+            announcement = new ArrivalAnnouncement(this, RideText.arrival(line.stationName(plan.target())));
             RideNotifications.clearArrival(this);
             onSnapshot(estimator.snapshot());
             handler.postDelayed(heartbeat, 1000L);
@@ -201,7 +199,6 @@ public final class RideService extends Service implements SensorEventListener {
     public void onSensorChanged(SensorEvent event) {
         if (estimator == null || finishing || event.values.length < 3) return;
         long sampleMs = event.timestamp / 1_000_000L;
-        if (alerts.isMotorSample(sampleMs)) return;
         onSnapshot(estimator.accept(sampleMs, event.values[0], event.values[1], event.values[2]));
     }
 
@@ -209,42 +206,46 @@ public final class RideService extends Service implements SensorEventListener {
     public void onAccuracyChanged(Sensor sensor, int accuracy) {}
 
     private void onSnapshot(Snapshot snapshot) {
+        onSnapshot(snapshot, false);
+    }
+
+    private void onSnapshot(Snapshot snapshot, boolean calibrated) {
         if (snapshot == lastSnapshot) return;
         lastSnapshot = snapshot;
-        Cue cue = alerts.next(snapshot);
-        if (cue == Cue.ARRIVED) {
-            vibrate(ARRIVAL_PULSE_MS);
+        Cue cue = alerts.next(snapshot, calibrated);
+        if (cue != Cue.NONE) {
+            // No further samples are needed once the brake is confirmed.
+            vibrate(cue);
+            if (cue == Cue.AUTOMATIC) {
+                announcement.playAndClose();
+                announcement = null; // Playback owns cleanup while the service shuts down.
+            }
             boolean sent = RideNotifications.notifyArrival(this, plan);
             finish(RideMonitor.Mode.ARRIVED, snapshot,
                     sent ? null : "已到提醒站。系统未允许显示到站通知，监测已结束。");
             return;
         }
-        if (cue == Cue.APPROACHING) {
-            long pulseStart = SystemClock.elapsedRealtime();
-            if (vibrate(ArrivalAlerts.APPROACH_PULSE_MS)) alerts.startedApproachPulse(pulseStart);
-            announcement.play();
-        }
         RideMonitor.publish(new RideMonitor.State(plan, strategy, RideMonitor.Mode.RUNNING, snapshot,
-                cue == Cue.APPROACHING ? approachText + "，请准备下车。" : null));
+                null, estimator::motion));
         RideNotifications.updateMonitor(this, plan, snapshot);
     }
 
     @SuppressWarnings("deprecation") // On API 26–32 vibration usage is supplied as AudioAttributes.
-    private boolean vibrate(long durationMs) {
+    private void vibrate(Cue cue) {
         try {
             Vibrator vibrator = getSystemService(Vibrator.class);
-            if (vibrator == null || !vibrator.hasVibrator()) return false;
-            VibrationEffect pulse = VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE);
+            if (vibrator == null || !vibrator.hasVibrator()) return;
+            VibrationEffect pulse = cue == Cue.AUTOMATIC
+                    ? VibrationEffect.createWaveform(new long[] {0, 120, 150, ARRIVAL_PULSE_MS}, -1)
+                    : VibrationEffect.createOneShot(ARRIVAL_PULSE_MS, VibrationEffect.DEFAULT_AMPLITUDE);
             if (Build.VERSION.SDK_INT >= 33) {
                 vibrator.vibrate(pulse, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_NOTIFICATION));
             } else {
                 vibrator.vibrate(pulse, new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_NOTIFICATION).build());
             }
-            return true;
         } catch (RuntimeException e) {
             Log.w("RideService", "Vibration unavailable", e);
-            return false;
         }
     }
 

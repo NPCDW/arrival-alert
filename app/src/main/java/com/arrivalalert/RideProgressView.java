@@ -2,6 +2,7 @@ package com.arrivalalert;
 
 import android.app.Activity;
 import android.content.res.ColorStateList;
+import android.os.SystemClock;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -9,6 +10,7 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import com.arrivalalert.core.MetroLine;
+import com.arrivalalert.core.RideEstimator.Motion;
 import com.arrivalalert.core.RideEstimator.Phase;
 import com.arrivalalert.core.RidePlan;
 
@@ -16,6 +18,7 @@ final class RideProgressView {
     private final Activity activity;
     private final TextView phase;
     private final TextView headline;
+    private final MotionPanel motionPanel;
     private final TextView position;
     private final TextView nextStation;
     private final TextView advice;
@@ -43,6 +46,8 @@ final class RideProgressView {
         Ui.space(hero, 4);
         hero.addView(Ui.text(activity, "提醒站 · " + state.plan.line().stationName(state.plan.target()),
                 16, Ui.HERO_TEXT, false));
+        motionPanel = new MotionPanel(activity);
+        hero.addView(motionPanel, Ui.MATCH, Ui.WRAP);
         content.addView(hero, Ui.MATCH, Ui.WRAP);
 
         Ui.space(content, 12);
@@ -104,6 +109,7 @@ final class RideProgressView {
         boolean running = state.mode == RideMonitor.Mode.RUNNING;
         boolean uncertain = running && state.sample.phase() == Phase.NEEDS_CALIBRATION;
         boolean problem = uncertain || state.mode == RideMonitor.Mode.FAILED;
+        motionPanel.bind(running && !uncertain ? state : null);
         phase.setText(switch (state.mode) {
             case STARTING -> "正在准备监测";
             case RUNNING -> RideText.phase(state.sample.phase());
@@ -149,5 +155,56 @@ final class RideProgressView {
         calibrate.setText(uncertain ? "现在校准站点" : "校准当前站");
         controls.setVisibility(running ? View.VISIBLE : View.GONE);
         done.setVisibility(state.isActive() ? View.GONE : View.VISIBLE);
+    }
+
+    /** Only poll the live reading while the ride page is visible. Phase changes still arrive immediately. */
+    private static final class MotionPanel extends LinearLayout {
+        private static final long REFRESH_MS = 200;
+        private final TextView acceleration;
+        private final TextView timing;
+        private final Runnable refresh = this::refresh;
+        private RideMonitor.State state;
+        private boolean visible;
+
+        MotionPanel(Activity activity) {
+            super(activity);
+            setOrientation(VERTICAL);
+            Ui.space(this, 14);
+            acceleration = Ui.text(activity, "", 18, Ui.WHITE, true);
+            addView(acceleration, Ui.MATCH, Ui.WRAP);
+            Ui.space(this, 4);
+            timing = Ui.text(activity, "", 14, Ui.HERO_TEXT, false);
+            addView(timing, Ui.MATCH, Ui.WRAP);
+        }
+
+        void bind(RideMonitor.State state) {
+            this.state = state;
+            setVisibility(state == null ? GONE : VISIBLE);
+            refresh();
+        }
+
+        @Override
+        public void onVisibilityAggregated(boolean isVisible) {
+            super.onVisibilityAggregated(isVisible);
+            visible = isVisible;
+            refresh();
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            removeCallbacks(refresh);
+            super.onDetachedFromWindow();
+        }
+
+        private void refresh() {
+            removeCallbacks(refresh);
+            if (!visible || state == null) return;
+            Motion motion = state.motion(SystemClock.elapsedRealtime());
+            String reading = RideText.acceleration(motion);
+            String progress = RideText.motionProgress(state.sample.phase(), motion);
+            if (!reading.contentEquals(acceleration.getText())) acceleration.setText(reading);
+            if (!progress.contentEquals(timing.getText())) timing.setText(progress);
+            postDelayed(refresh, REFRESH_MS);
+        }
     }
 }

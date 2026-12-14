@@ -83,9 +83,10 @@ final class QuickStartDialog extends Dialog {
         LinearLayout card = wide ? Ui.row(activity) : Ui.column(activity);
         LinearLayout heading = Ui.column(activity);
         String endpoints = plan.line().stationLabel(plan.origin()) + " → " + plan.line().stationLabel(plan.target());
-        heading.addView(RouteDiagramCard.savedRouteName(activity, plan.route()));
+        heading.addView(Ui.text(activity, plan.route().name(), 21, Ui.INK, true));
         heading.addView(Ui.text(activity, endpoints, 14, Ui.MUTED, false));
-        RouteMapView preview = RouteDiagramCard.savedRouteMap(activity, plan.map(), plan.route());
+        RouteMapView preview = new RouteMapView(activity, plan.map());
+        preview.setRoute(plan.route());
         RadioButton selector = null;
         LinearLayout header = Ui.row(activity);
         header.addView(heading, new LinearLayout.LayoutParams(0, Ui.WRAP, 1));

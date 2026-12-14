@@ -1,10 +1,9 @@
 package com.arrivalalert.core;
 
 /**
- * Estimates stops from a departure, braking, and quiet samples (or just braking and quiet
- * after the rider confirms cruising). An accelerometer cannot distinguish steady motion from
- * standing still, or a station stop from an identical stop in a tunnel. Keep the phone still
- * relative to the train; obvious disruptions during active tracking require station calibration.
+ * Counts a stop after sustained forward acceleration followed by sustained braking.
+ * Confirming cruise skips the departure. An accelerometer cannot distinguish steady motion from
+ * standing still, or a station from an identical stop in a tunnel.
  */
 public final class InertialRideEstimator implements RideEstimator {
     private static final long UNSET = -1L;
@@ -13,21 +12,10 @@ public final class InertialRideEstimator implements RideEstimator {
     private static final long SENSOR_GAP_MS = 2_500;
     private static final double FILTER_MS = 175;
 
-    private static final double DEPART_ACCEL = 0.34;
-    private static final long DEPART_MS = 5_000;
-    private static final double EASE_ACCEL = 0.18;
-    private static final long EASE_MS = 650;
-    private static final double BRAKE_ACCEL = 0.32;
-    private static final long BRAKE_MS = 5_000;
-    private static final long LOST_BRAKE_MS = 1_000;
-    private static final double CANDIDATE_ALIGNMENT = 0.78;
+    private static final long MOTION_MS = 5_000;
+    private static final double MIN_HORIZONTAL = 1e-6; // Ignore numerical residue when projecting gravity.
+    private static final double CANDIDATE_ALIGNMENT = 0.98;
     private static final double BRAKE_ALIGNMENT = 0.65;
-    private static final double QUIET_HORIZONTAL = 0.21;
-    private static final double QUIET_VERTICAL = 0.40;
-    private static final long QUIET_STOP_MS = 1_700;
-    private static final double IMPULSE_ACCEL = 0.16;
-    private static final double MIN_BRAKE_IMPULSE = 0.55;
-    private static final double MIN_BRAKE_FRACTION = 0.50;
 
     private static final double GRAVITY_MIN = 9.0;
     private static final double GRAVITY_MAX = 10.6;
@@ -51,20 +39,17 @@ public final class InertialRideEstimator implements RideEstimator {
     private double gravityX, gravityY, gravityZ;
     private double upX, upY, upZ;
     private double filteredX, filteredY, filteredZ;
+    private double horizontalAcceleration = Double.NaN;
+    private double alongAcceleration;
     private double rawX, rawY, rawZ;
     private long jumpSince = UNSET;
     private double preJumpX, preJumpY, preJumpZ;
     private long excursionSince = UNSET;
 
-    private long axisCandidateSince = UNSET;
+    private long candidateSince = UNSET;
     private double axisX, axisY, axisZ;
-    private double candidateImpulseX, candidateImpulseY, candidateImpulseZ;
-    private boolean departureObserved;
-    private long easedSince = UNSET;
-    private long brakeSince = UNSET;
-    private long brakeUnclearSince = UNSET;
-    private long quietSince = UNSET;
-    private double speedEvidence, speedAtBrake, brakeImpulse;
+    private double candidateDirectionX, candidateDirectionY, candidateDirectionZ;
+    private boolean axisReady;
 
     public InertialRideEstimator(RidePlan plan, long startedAtMs) {
         if (plan == null || startedAtMs < 0) {
@@ -156,6 +141,20 @@ public final class InertialRideEstimator implements RideEstimator {
         return state;
     }
 
+    @Override
+    public synchronized Motion motion(long elapsedMs) {
+        if (!Double.isFinite(horizontalAcceleration)
+                || Math.max(elapsedMs, latestMs) - lastSampleMs > CONTINUITY_GAP_MS) {
+            return null;
+        }
+        if (isFrozen()) return null;
+        long duration = state.phase() == Phase.STARTING ? MOTION_MS
+                : candidateSince == UNSET ? 0 : lastSampleMs - candidateSince;
+        double value = axisReady ? alongAcceleration
+                : duration > 0 && !awaitingMotion() ? -horizontalAcceleration : horizontalAcceleration;
+        return new Motion(value, axisReady || duration > 0, duration, MOTION_MS);
+    }
+
     private void learnGravity(long now, double x, double y, double z) {
         double magnitudeSq = normSquared(x, y, z);
         if (magnitudeSq < GRAVITY_MIN * GRAVITY_MIN || magnitudeSq > GRAVITY_MAX * GRAVITY_MAX) {
@@ -218,24 +217,18 @@ public final class InertialRideEstimator implements RideEstimator {
             return;
         }
 
-        double seconds = gap / 1_000.0;
-        double along = axisX * hx + axisY * hy + axisZ * hz;
-        if (awaitingMotion()) {
-            if (observeAxisCandidate(now, hx, hy, hz, horizontal, along, seconds, DEPART_ACCEL, DEPART_MS)) {
-                speedEvidence = lockAxis(1);
-                departureObserved = true;
-                changePhase(Phase.STARTING);
-            }
-        } else if (state.phase() == Phase.CRUISING && !departureObserved) {
-            // There is no observed heading. A coherent brake candidate supplies the opposite axis.
-            if (observeAxisCandidate(now, hx, hy, hz, horizontal, along, seconds, BRAKE_ACCEL, BRAKE_MS)) {
-                brakeImpulse = lockAxis(-1);
-                changePhase(Phase.BRAKING);
-            }
-        } else {
-            boolean quiet = horizontal <= QUIET_HORIZONTAL && Math.abs(vertical) <= QUIET_VERTICAL;
-            observeSegment(now, along, horizontal, quiet, seconds);
-        }
+        // A low-pass filter decays slowly after a pulse. A zero or reversed input must
+        // stop its clock even while the displayed reading is still falling toward zero.
+        double inputAlongSignal = (x - gravityX) * hx + (y - gravityY) * hy + (z - gravityZ) * hz;
+        boolean active = horizontal > MIN_HORIZONTAL && inputAlongSignal > MIN_HORIZONTAL * horizontal;
+        observeDirection(now, hx, hy, hz, horizontal, active);
+        horizontalAcceleration = horizontal;
+        // The sample that confirmed motion may have just established a new forward axis.
+        alongAcceleration = projectAlongAxis(hx, hy, hz);
+    }
+
+    private double projectAlongAxis(double x, double y, double z) {
+        return axisX * x + axisY * y + axisZ * z;
     }
 
     private boolean phoneMoved(long now, double vertical, double horizontal) {
@@ -257,114 +250,65 @@ public final class InertialRideEstimator implements RideEstimator {
         return false;
     }
 
-    private boolean observeAxisCandidate(long now, double x, double y, double z, double horizontal,
-                                         double along, double seconds, double minAccel, long minMs) {
-        if (horizontal < minAccel) {
-            axisCandidateSince = UNSET;
-            return false;
-        }
-        if (axisCandidateSince == UNSET || along < CANDIDATE_ALIGNMENT * horizontal) {
-            axisCandidateSince = now;
-            axisX = x / horizontal;
-            axisY = y / horizontal;
-            axisZ = z / horizontal;
-            candidateImpulseX = candidateImpulseY = candidateImpulseZ = 0;
-            return false;
-        }
-        candidateImpulseX += x * seconds;
-        candidateImpulseY += y * seconds;
-        candidateImpulseZ += z * seconds;
-        return now - axisCandidateSince >= minMs;
-    }
-
-    /** Turns a coherent candidate into a forward axis and returns its accumulated impulse. */
-    private double lockAxis(int sign) {
-        double impulse = Math.sqrt(normSquared(candidateImpulseX, candidateImpulseY, candidateImpulseZ));
-        axisX = sign * candidateImpulseX / impulse;
-        axisY = sign * candidateImpulseY / impulse;
-        axisZ = sign * candidateImpulseZ / impulse;
-        axisCandidateSince = UNSET;
-        return impulse;
-    }
-
-    private void observeSegment(long now, double along, double horizontal, boolean quiet, double seconds) {
-        // Do not integrate quiet bias over a cruise. This is evidence of speed change, not an odometer.
-        double before = speedEvidence;
-        if (departureObserved && !quiet && Math.abs(along) >= IMPULSE_ACCEL) {
-            speedEvidence = Math.max(0, speedEvidence + along * seconds);
-        }
+    private void observeDirection(long now, double x, double y, double z, double horizontal, boolean active) {
+        boolean departing = awaitingMotion();
+        double along = projectAlongAxis(x, y, z);
         if (state.phase() == Phase.STARTING) {
-            if (along > EASE_ACCEL) {
-                easedSince = UNSET;
-                return;
-            }
-            if (easedSince == UNSET) {
-                easedSince = now;
-            }
-            if (now - easedSince < EASE_MS) {
-                return;
-            }
+            if (active && along >= CANDIDATE_ALIGNMENT * horizontal) return;
             changePhase(Phase.CRUISING);
         }
-
-        boolean opposite = along <= -IMPULSE_ACCEL && -along >= BRAKE_ALIGNMENT * horizontal;
-        if (state.phase() == Phase.CRUISING) {
-            if (!opposite || along > -BRAKE_ACCEL) {
-                brakeSince = UNSET;
-                return;
-            }
-            if (brakeSince == UNSET) {
-                brakeSince = now;
-                speedAtBrake = before;
-                brakeImpulse = 0;
-            }
-            brakeImpulse -= along * seconds;
-            if (now - brakeSince >= BRAKE_MS) {
-                changePhase(Phase.BRAKING);
-            }
+        if (!active) {
+            clearDirectionCandidate();
             return;
         }
-
-        if (quiet) {
-            brakeUnclearSince = UNSET;
-            if (quietSince == UNSET) {
-                quietSince = now;
+        if (axisReady) {
+            // Keep the heading across stops so the rest of a long brake cannot start another leg.
+            boolean matches = departing ? along >= CANDIDATE_ALIGNMENT * horizontal
+                    : -along >= BRAKE_ALIGNMENT * horizontal;
+            if (!matches) {
+                clearDirectionCandidate();
+                return;
             }
-            if (now - quietSince >= QUIET_STOP_MS) {
-                if (brakeImpulse >= Math.max(MIN_BRAKE_IMPULSE, speedAtBrake * MIN_BRAKE_FRACTION)) {
-                    completeStop();
-                } else {
-                    resumeCruise(); // A brief speed adjustment can be followed by steady motion.
-                }
-            }
+            if (candidateSince == UNSET) candidateSince = now;
         } else {
-            quietSince = UNSET;
-            if (opposite) {
-                brakeImpulse -= along * seconds;
-                brakeUnclearSince = UNSET;
-            } else {
-                if (brakeUnclearSince == UNSET) {
-                    brakeUnclearSince = now;
-                }
-                if (now - brakeUnclearSince >= LOST_BRAKE_MS) {
-                    resumeCruise();
-                }
-            }
+            // Before the first departure, or after manual cruise, infer heading from unit vectors only.
+            trackDirection(now, x / horizontal, y / horizontal, z / horizontal);
+        }
+        if (now - candidateSince < MOTION_MS) return;
+        if (!axisReady) lockAxis(departing ? 1 : -1);
+        clearDirectionCandidate();
+        if (departing) {
+            changePhase(Phase.STARTING);
+        } else {
+            int next = state.stationIndex() + plan.direction().step();
+            publish(next == plan.target() ? Phase.ARRIVED : Phase.AT_STATION, Issue.NONE, next);
         }
     }
 
-    private void resumeCruise() {
-        brakeSince = UNSET;
-        brakeUnclearSince = UNSET;
-        quietSince = UNSET;
-        changePhase(Phase.CRUISING);
+    private void trackDirection(long now, double unitX, double unitY, double unitZ) {
+        double length = Math.sqrt(normSquared(candidateDirectionX, candidateDirectionY, candidateDirectionZ));
+        double alignment = unitX * candidateDirectionX + unitY * candidateDirectionY + unitZ * candidateDirectionZ;
+        if (candidateSince == UNSET || alignment < CANDIDATE_ALIGNMENT * length) {
+            clearDirectionCandidate();
+            candidateSince = now;
+        }
+        candidateDirectionX += unitX;
+        candidateDirectionY += unitY;
+        candidateDirectionZ += unitZ;
     }
 
-    private void completeStop() {
-        int next = state.stationIndex() + plan.direction().step();
-        setGravity(filteredX, filteredY, filteredZ); // The observed quiet dwell is a fresh reference.
-        resetMotionEvidence();
-        publish(next == plan.target() ? Phase.ARRIVED : Phase.AT_STATION, Issue.NONE, next);
+    private void lockAxis(int sign) {
+        double directionLength = Math.sqrt(normSquared(
+                candidateDirectionX, candidateDirectionY, candidateDirectionZ));
+        axisX = sign * candidateDirectionX / directionLength;
+        axisY = sign * candidateDirectionY / directionLength;
+        axisZ = sign * candidateDirectionZ / directionLength;
+        axisReady = true;
+    }
+
+    private void clearDirectionCandidate() {
+        candidateSince = UNSET;
+        candidateDirectionX = candidateDirectionY = candidateDirectionZ = 0;
     }
 
     private long lastObservationMs() {
@@ -390,22 +334,15 @@ public final class InertialRideEstimator implements RideEstimator {
         epochMs = now;
         lastSampleMs = UNSET;
         gravityReady = false;
-        resetMotionEvidence();
-    }
-
-    private void resetMotionEvidence() {
-        departureObserved = false;
-        speedEvidence = speedAtBrake = brakeImpulse = 0;
+        axisReady = false;
+        axisX = axisY = axisZ = 0;
         breakContinuity();
     }
 
     private void breakContinuity() {
+        horizontalAcceleration = Double.NaN;
         baselineSince = UNSET;
-        axisCandidateSince = UNSET;
-        easedSince = UNSET;
-        brakeSince = UNSET;
-        brakeUnclearSince = UNSET;
-        quietSince = UNSET;
+        clearDirectionCandidate();
         jumpSince = UNSET;
         excursionSince = UNSET;
     }

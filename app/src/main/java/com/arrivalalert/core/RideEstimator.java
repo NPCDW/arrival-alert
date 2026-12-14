@@ -2,12 +2,16 @@ package com.arrivalalert.core;
 
 public interface RideEstimator {
     enum Phase {
-        WAITING, STARTING, CRUISING, BRAKING, AT_STATION, NEEDS_CALIBRATION, ARRIVED
+        WAITING, STARTING, CRUISING, AT_STATION, NEEDS_CALIBRATION, ARRIVED
     }
 
     enum Issue {
         NONE, SENSOR_INTERRUPTED, PHONE_MOVED
     }
+
+    /** Filtered m/s² and progress toward the current motion threshold, timed by samples only.
+     * Directional readings use the observed or candidate heading. Otherwise the value is horizontal magnitude. */
+    record Motion(double acceleration, boolean directional, long sustainedMs, long requiredMs) {}
 
     /** Latest state. Unchanged state may be returned as the same immutable object. */
     final class Snapshot {
@@ -51,4 +55,7 @@ public interface RideEstimator {
     Snapshot calibrate(int stationIndex, long elapsedMs);
 
     Snapshot snapshot();
+
+    /** Read-only display data, or null while a fresh measurement is unavailable. */
+    Motion motion(long elapsedMs);
 }

@@ -2,8 +2,11 @@ package com.arrivalalert;
 
 import com.arrivalalert.core.MetroLine;
 import com.arrivalalert.core.RideEstimator.Issue;
+import com.arrivalalert.core.RideEstimator.Motion;
 import com.arrivalalert.core.RideEstimator.Phase;
 import com.arrivalalert.core.RidePlan.Direction;
+
+import java.util.Locale;
 
 final class RideText {
     static final String WAITING_ADVICE = "可能还在候车，也可能已在匀速行驶。等待不会改变站数。";
@@ -17,8 +20,8 @@ final class RideText {
                 : line.stationName(index) + "（第 " + (index + 1) + " 站）";
     }
 
-    static String approaching(String stationName) {
-        return stationName + (stationName.endsWith("站") ? "快到了" : "站快到了");
+    static String arrival(String stationName) {
+        return stationName + (stationName.endsWith("站") ? "到了" : "站到了");
     }
 
     static String direction(MetroLine line, Direction direction) {
@@ -29,14 +32,34 @@ final class RideText {
 
     static String phase(Phase phase) {
         return switch (phase) {
-            case WAITING -> "等待运动信号";
-            case STARTING -> "检测到运动变化";
-            case CRUISING -> "估算行驶中";
-            case BRAKING -> "检测到减速信号";
-            case AT_STATION -> "估算已停靠";
+            case WAITING -> "等待出发信号";
+            case STARTING -> "地铁出发";
+            case CRUISING -> "地铁行驶中";
+            case AT_STATION -> "地铁已到站";
             case NEEDS_CALIBRATION -> "请校准当前站";
             case ARRIVED -> "到达提醒站";
         };
+    }
+
+    static String acceleration(Motion motion) {
+        if (motion == null) return "加速度  —";
+        double value = motion.acceleration();
+        String label = motion.directional() ? "行进方向加速度" : "水平加速度";
+        String number = Math.abs(value) < 0.005 ? "0.00"
+                : String.format(Locale.ROOT, motion.directional() ? "%+.2f" : "%.2f", value);
+        return label + "  " + number + " m/s²";
+    }
+
+    static String motionProgress(Phase phase, Motion motion) {
+        if (motion == null) return "正在等待加速度数据";
+        String label = switch (phase) {
+            case WAITING, AT_STATION, STARTING -> "连续加速";
+            case CRUISING -> "连续减速";
+            case NEEDS_CALIBRATION, ARRIVED -> "";
+        };
+        // Truncate so 4,999 ms never reads as a completed five seconds.
+        double seconds = (motion.sustainedMs() / 100) / 10.0;
+        return String.format(Locale.ROOT, "%s  %.1f / %.1f 秒", label, seconds, motion.requiredMs() / 1_000.0);
     }
 
     static String issue(Issue issue) {

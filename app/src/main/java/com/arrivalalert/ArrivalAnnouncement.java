@@ -116,8 +116,8 @@ final class ArrivalAnnouncement implements AutoCloseable {
         @Override public void onStop(String id, boolean interrupted) { close(); }
     }
 
-    /** Called at target braking only. An unprepared clip is discarded, never played late. */
-    void play() {
+    /** The playback worker closes itself on completion, timeout or route loss, even after monitoring ends. */
+    void playAndClose() {
         if (closed.get() || !attempted.compareAndSet(false, true)) return;
         if (!ready) close();
         else post(() -> playback.start());
